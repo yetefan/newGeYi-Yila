@@ -58,8 +58,8 @@ class ReactionClient:
                 return ids
         return list(DEFAULT_EMOJI_IDS)
 
-    def react(self, msg, reason: str) -> bool:
-        """给这条群消息贴一个随机表情。不该贴、或贴失败都返回 False。"""
+    def react(self, msg, reason: str, *, emoji_id=None) -> bool:
+        """给这条群消息贴指定或随机表情。不该贴、或贴失败都返回 False。"""
         if not self.enabled():
             return False
         if not getattr(msg, 'is_group', False):
@@ -71,7 +71,7 @@ class ReactionClient:
         if not base:
             logger.warning('表情回应没配地址（reaction_http_url），跳过 | %s', reason)
             return False
-        emoji_id = random.choice(self._emoji_ids())
+        emoji_id = emoji_id or random.choice(self._emoji_ids())
         payload = json.dumps({'message_id': message_id, 'emoji_id': emoji_id}).encode('utf-8')
         headers = {'Content-Type': 'application/json'}
         token = str(self.config.get('reaction_access_token') or (
@@ -96,8 +96,9 @@ class ReactionClient:
         logger.warning('表情回应接口返回异常（%s）：%s | msg=%s', reason, body, message_id)
         return False
 
-    def react_async(self, msg, reason: str) -> None:
+    def react_async(self, msg, reason: str, *, emoji_id=None) -> None:
         """后台贴：HTTP 最多等 5 秒，不能挡在消息处理的路上。"""
         if not self.enabled() or not getattr(msg, 'is_group', False):
             return
-        threading.Thread(target=self.react, args=(msg, reason), daemon=True).start()
+        threading.Thread(target=self.react, args=(msg, reason),
+                         kwargs={"emoji_id": emoji_id} if emoji_id else {}, daemon=True).start()

@@ -6,6 +6,7 @@
 """
 
 import logging
+import threading
 
 from .runtime.app import Runtime
 
@@ -85,6 +86,11 @@ class Event(object):
     @staticmethod
     def init_after(plugin_event, Proc):
         _runtime.init_after(Proc)
+        if not _load_error:
+            try:
+                threading.Thread(target=_runtime.commands.warm_menus, name='yila-menu', daemon=True).start()
+            except Exception:
+                _logger.exception('菜单预生成失败，收到指令时再绘制')
         _start_panel_server()
 
     @staticmethod
@@ -117,7 +123,7 @@ class Event(object):
                     try:
                         plugin_event.send('webui', request_id, {
                             'ok': False,
-                            'error': '调试页面暂未就绪，请检查 OlivOS 日志并重载插件。',
+                            'error': '小后台还没弄好呢，去翻翻 OlivOS 日志，再重载一下插件嘛。',
                             'code': 'panel_unavailable',
                         })
                     except Exception:

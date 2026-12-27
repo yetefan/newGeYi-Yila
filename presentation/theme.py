@@ -9,6 +9,11 @@
 from __future__ import annotations
 
 import math
+from .fonts import resolve
+
+FONT_TITLE = resolve('STZHONGS.TTF')
+FONT_EN = resolve('georgia.ttf')
+FONT_SANS = resolve('NotoSansSC-VF.ttf')
 from pathlib import Path
 
 INK = (10, 8, 14)
@@ -21,9 +26,6 @@ MUTED = (150, 142, 146)
 LINE = (70, 60, 66)
 CARD = (18, 14, 20, 255)
 
-FONT_TITLE = r'C:\Windows\Fonts\STZHONGS.TTF'
-FONT_EN = r'C:\Windows\Fonts\georgia.ttf'
-FONT_SANS = r'C:\Windows\Fonts\NotoSansSC-VF.ttf'
 
 
 def font(size: int, bold: bool = False):
@@ -34,11 +36,11 @@ def font(size: int, bold: bool = False):
     """
     from PIL import ImageFont
 
-    if Path(FONT_SANS).exists():
+    if Path(FONT_SANS).name == 'NotoSansSC-VF.ttf' and Path(FONT_SANS).exists():
         face = ImageFont.truetype(FONT_SANS, size)
         face.set_variation_by_name('Bold' if bold else 'Medium')
         return face
-    fallback = Path(r'C:\Windows\Fonts') / 'msyhbd.ttc'
+    fallback = Path(resolve('msyhbd.ttc'))
     if fallback.exists():
         return ImageFont.truetype(str(fallback), size)
     return ImageFont.load_default()

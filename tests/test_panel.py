@@ -257,10 +257,59 @@ class PanelTest(unittest.TestCase):
 
     def test_read_actions_do_not_resolve_or_mirror_resources(self):
         before = sorted(str(item.relative_to(self.temp)) for item in self.temp.rglob('*'))
+        before_db = '\n'.join(self.runtime.store._conn().iterdump())
         with patch.object(C, 'get_resource_path', side_effect=AssertionError('resource mirror')):
-            for action in ('overview', 'config_get', 'prompt_get', 'sessions', 'logs'):
+            for action in ('overview', 'config_get', 'prompt_get', 'sessions', 'logs', 'worldbook'):
                 self.assertTrue(self.call(action)['ok'], action)
         self.assertEqual(before, sorted(str(item.relative_to(self.temp)) for item in self.temp.rglob('*')))
+        self.assertEqual(before_db, '\n'.join(self.runtime.store._conn().iterdump()))
+
+    def test_worldbook_browser_returns_normalized_triggers_and_derived_categories(self):
+        self.runtime.worldbook.entries = [{
+            'id': 'private-secret-door', 'keywords': ['密门'], 'weak_keywords': ['暗处'],
+            'excludes': ['公开大厅'], 'links': ['castle'], 'content': '一扇只在私聊提及的门。',
+            'always': False, 'topic': True, 'scope': 'private', 'min_stage': 2,
+            'max_stage': 4, 'priority': 1.5, 'max_chars': 240,
+        }]
+        result = self.call('worldbook')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['data']['total'], 1)
+        item = result['data']['items'][0]
+        self.assertEqual(item['keywords'], ['密门'])
+        self.assertEqual(item['weak_keywords'], ['暗处'])
+        self.assertEqual(item['excludes'], ['公开大厅'])
+        self.assertEqual(item['links'], ['castle'])
+        self.assertEqual(item['display_categories'], ['主动谈资', '私聊限定', '阶段限定', '关键词触发', '关联条目'])
+        self.assertEqual(item['min_stage'], 2)
+        self.assertEqual(item['max_stage'], 4)
+        self.assertEqual(item['priority'], 1.5)
+        self.assertFalse(result['data']['truncated'])
+
+    def test_worldbook_browser_response_is_bounded(self):
+        self.runtime.worldbook.entries = [
+            {'id': 'entry-%d' % i, 'content': '设定' * 12000, 'keywords': ['词%d' % i]}
+            for i in range(100)
+        ]
+        result = self.call('worldbook')
+        self.assertTrue(result['ok'], result)
+        self.assertTrue(result['data']['truncated'])
+        self.assertEqual(result['data']['total'], 100)
+        self.assertLess(len(json.dumps(result['data'], ensure_ascii=False).encode('utf-8')), 900000)
+
+    def test_companion_settings_validate_before_writing_and_require_unique_write_id(self):
+        key = SessionKey('bot', 'qq', 'onebot', 'private', '', '456').as_text()
+        before = self.runtime.store.get_setting('private_companion:mode:' + key)
+        bad = self.call('session_companion_set', request_id='bad-companion',
+                        session_key=key, mode='warm', quiet='invalid', confirm=True)
+        self.assertFalse(bad['ok'])
+        self.assertEqual(before, self.runtime.store.get_setting('private_companion:mode:' + key))
+        good = self.call('session_companion_set', request_id='good-companion',
+                         session_key=key, mode='warm', quiet=True, confirm=True)
+        self.assertTrue(good['ok'], good)
+        conflict = self.call('session_companion_set', request_id='good-companion',
+                             session_key=key, mode='focused', quiet=False, confirm=True)
+        self.assertEqual(conflict['code'], 'request_conflict')
+        self.assertEqual(self.runtime.store.get_setting('private_companion:mode:' + key), 'warm')
 
     def test_sessions_pagination_and_session_get(self):
         self.runtime.store.add_turn(self.key, 'user', 'offline-message')
@@ -309,6 +358,28 @@ class PanelTest(unittest.TestCase):
         result = self.call('debug_preview', session_key=self.key, text='伊菈', sender_id='42')
         self.assertEqual(result['data']['route']['branch'], 'ignored')
         self.assertEqual(result['data']['route']['reason'], 'passive_disabled')
+
+    def test_preview_private_includes_relationship_and_worldbook_stage_without_mutation(self):
+        self.runtime.config.update({'private_enabled': True, 'galgame_enabled': True, 'worldbook_enabled': True})
+        lore = self.temp / 'preview-worldbook.json'
+        lore.write_text(json.dumps({'entries': [
+            {'id': 'preview-gated', 'keywords': ['测试往事'], 'content': '仅在心动阶段开放的测试往事。',
+             'min_stage': 4, 'scope': 'private'}
+        ]}, ensure_ascii=False), encoding='utf-8')
+        self.runtime.worldbook.path = str(lore)
+        self.runtime.worldbook.load()
+        uid = '888888'
+        pkey = SessionKey('bot', 'qq', 'onebot', 'private', '', uid).as_text()
+        self.runtime.relationship.force_stage(uid, 4)
+        before_db = '\n'.join(self.runtime.store._conn().iterdump())
+        result = self.call('debug_preview', session_key=pkey, text='聊聊测试往事？', sender_id=uid,
+                           sender_name='测试私聊', is_group=False)
+        self.assertTrue(result['ok'], result)
+        sys_prompt = result['data']['messages'][0]['content']
+        self.assertIn('【此刻你与对方的关系', sys_prompt)
+        self.assertIn('阶段：心动', sys_prompt)
+        self.assertIn('仅在心动阶段开放的测试往事', sys_prompt)
+        self.assertEqual(before_db, '\n'.join(self.runtime.store._conn().iterdump()))
 
     def test_isolated_authorization_token_and_url_password_are_redacted(self):
         self.panel._append_log('WARN', 'failed secret-header-test and secret-url-test')

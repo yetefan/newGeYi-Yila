@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星海对决 · 好友约战</title>
+<link rel="stylesheet" href="/lobby.css">
+<link rel="stylesheet" href="/style.css">
+<header><h1>✧　伊菈 <span>星海对决</span></h1><div id="account"></div><button hidden id="archive">对战档案</button><button id="mix">声音设置</button><button hidden id="logout">退出登录</button></header>
+<div id="message" role="status"></div>
+<section id="login" hidden><div class="star">✧</div><small>星 海 对 决</small><h2>登录卡牌账号</h2>
+<p id="loginHelp">私聊伊菈发送「伊菈对战登录」，输入 5 分钟内有效的验证码。</p>
+<form><input id="code" placeholder="一次性验证码" autocomplete="one-time-code" required maxlength="64">
+<button class="gold" type="submit">进入大厅</button></form></section>
+<main hidden id="hall">
+<section id="editor">
+<div class="row"><h2>我的卡组</h2><select id="decks" aria-label="切换卡组"></select><button id="new">新建</button></div>
+<div class="row"><input id="name" aria-label="卡组名称" placeholder="输入卡组名称" maxlength="36"><button id="save">保存卡组</button></div>
+<div id="stats"></div><div id="issues"></div>
+<div id="stack"></div>
+<details><summary>分享与导入</summary><textarea id="share" aria-label="卡组代码" placeholder="粘贴卡组代码"></textarea>
+<div class="row"><button id="copy">复制代码</button><button id="import">导入为草稿</button></div></details>
+</section>
+<section id="collection"><div class="row"><h2>卡牌收藏</h2><input id="search" type="search" placeholder="搜索卡名或类型"></div>
+<p>点选加入卡组 · 一张收藏可按星级携带多份</p><div id="cards"></div></section>
+<section id="friends"><small>对 战 大 厅</small><h2>星海之约</h2>
+<div id="choose"><label for="kind">对战模式</label>
+<select id="kind"><option value="friend">好友约战</option><option value="ai">人机练习</option><option value="queue">随机匹配</option><option value="custom">自定义房间</option></select>
+<div id="conditions" hidden>
+<label>初始生命<input type="number" min="1" max="99" id="health" value="30"></label>
+<label>初始费用<input type="number" min="0" max="12" id="mana" value="1"></label>
+<label><input type="checkbox" checked id="timed">操作计时</label>
+<label><input type="checkbox" checked id="budget">星级预算</label>
+<label><input type="checkbox" checked id="faction">阵营限制</label>
+<label><input type="checkbox" checked id="limits">禁限名单</label>
+</div><p id="modeHelp">使用已保存的当前卡组。</p><button class="gold" id="create">创建房间</button>
+<hr><input id="room" placeholder="房间号或邀请链接" maxlength="256"><button id="join">加入房间</button><button id="spectate">延迟观战</button></div>
+<div id="waiting" hidden><p id="status"></p><strong id="number"></strong><button id="link">复制邀请链接</button>
+<button id="resume" class="gold">恢复席位</button><button id="again" class="gold">再战一局</button><button id="leave">离开房间</button></div>
+<p class="hint">对局断线后保留 180 秒，回合计时继续。每席仅允许一台设备操作。</p>
+</section></main>
+<dialog id="pair" aria-label="邀请另一台设备">
+<h2>邀请另一台设备</h2>
+<p>双方连接同一可信局域网。复制邀请链接给对方，或在另一台设备按下列信息加入。</p>
+<p>浏览器地址</p><strong id="pairAddress"></strong>
+<p>乙席一次性验证码 · 5 分钟有效</p><strong id="pairCode"></strong>
+<p>登录后选择卡组，加入房间</p><strong id="pairRoom"></strong>
+<p>仅限本场试验，切勿公开邀请链接或验证码。</p>
+<form method="dialog"><button type="button" class="gold" id="pairCopy">复制邀请链接</button><button>关闭</button></form>
+</dialog>
+<dialog id="book" aria-labelledby="bookName">
+<div class="row"><h2 id="bookName">对战档案</h2><span id="scope"></span><button id="shelve">关闭</button></div>
+<select id="recordsMode" aria-label="战绩分类"><option value="main">好友与匹配</option><option value="ai">人机练习</option><option value="custom">自定义房间</option></select><div id="tabs"></div><div id="bookError" role="status"></div><div id="leaf"></div>
+</dialog>
+<dialog id="soundPanel"><form method="dialog"><button>关闭</button></form><h2>声音设置</h2><div id="mixing"></div></dialog>
+<script src="/preview/board/audio.js"></script><script src="/preview/board/art.js"></script><script src="/connection.js"></script><script src="/lobby.js"></script><script src="/archive.js"></script></html>

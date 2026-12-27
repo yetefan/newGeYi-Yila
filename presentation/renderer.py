@@ -25,18 +25,26 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
 
 from ..config import BASE_DIR, SKIP_ACTIVE, get_data_dir, get_state_dir
 from ..models import IncomingMessage, RenderedReply
+from ..routing.group_other_ai import mask_other_ai_names
 
 logger = logging.getLogger('newGeYi.renderer')
 
 # 发送统一用 CQ 码（原因见模块开头）
 SEND_AT = '[CQ:at,qq=%s]'
 SEND_IMAGE = '[CQ:image,file=%s]'
+
+
+def escape_message_text(text: str, *, parameter: bool = False) -> str:
+    """按 CQ/OP 文本规则编码；只让程序生成的白名单动作保留语法。"""
+    text = str(text).replace('&', '&amp;').replace('[', '&#91;').replace(']', '&#93;')
+    return text.replace(',', '&#44;') if parameter else text
 
 # 立绘表：名称 -> {'file': 文件名, 'desc': 什么时候用}
 #
@@ -114,7 +122,7 @@ AT_TAG_RE = re.compile(r'\[(?:OP:at,id|CQ:at,qq)=([^,\]]+)[^\]]*\]')
 AT_CODE_RE = re.compile(r'\[(?:OP:at,id|CQ:at,qq)=([^,\]]+)((?:,[^\]]*)?)\]')
 # 输出侧：模型爱写 `【@123456】` / `【@某人】`，括号+数字对读者毫无意义
 AT_BRACKET_RE = re.compile(r'[\[【［]\s*@\s*([^\]】］\s]{1,40})\s*[\]】］]')
-# 输出侧：没括号的光杆 @数字（`@9000000043 我错了`）
+# 输出侧：没括号的光杆 @数字（`@9000000002 我错了`）
 AT_BARE_NUMBER_RE = re.compile(r'(?<![\w@])@(\d{5,12})(?!\d)')
 FENCE_RE = re.compile(r'```[\s\S]*?```|`[^`\n]+`')
 
@@ -215,12 +223,12 @@ def audit_reply(text: str) -> str:
 #
 # 顺序有讲究：`大主教大人` 包含 `主教大人`，必须长的在前，否则会替成「大大人」。
 RELIGION_SELF_TITLE = (
-    ('本大主教', '本小姐'),
-    ('本教皇', '本小姐'),
-    ('本主教', '本小姐'),
-    ('本圣女', '本小姐'),
-    ('本祭司', '本小姐'),
-    ('本先知', '本小姐'),
+    ('本大主教', '本大小姐'),
+    ('本教皇', '本大小姐'),
+    ('本主教', '本大小姐'),
+    ('本圣女', '本大小姐'),
+    ('本祭司', '本大小姐'),
+    ('本先知', '本大小姐'),
 )
 RELIGION_ADDRESS_TITLE = (
     ('大主教大人', '大人'),
@@ -249,7 +257,7 @@ def sanitize_religion(text: str) -> tuple[str, int]:
 
 
 # ===== 「把写稿备忘当台词发出去」检测（2026-11-01 线上实测）=====
-# 小群 9000000044，一条 B 站愚人节剧情视频触发的**主动搭话**，模型把写给自己的提纲整段发了出去：
+# 小群 9000000003，一条 B 站愚人节剧情视频触发的**主动搭话**，模型把写给自己的提纲整段发了出去：
 #
 #     （或者顺着刚才聊的边狱话题发出来的），作为伊菈，可以结合愚人节剧情被创飞的梗、
 #     或者画风突变女仆卡戎/马娘那些离谱镜像世界来吐槽或搭话。
@@ -289,6 +297,83 @@ def looks_like_plan(text: str) -> str:
     if hit:
         return f'写稿口吻 {hit.group(0)[:24]!r}'
     return ''
+
+
+# ===== 「提示词规则回声」型思考泄露（2026-11-22 线上实例，骰主反馈）=====
+# 模型（线上是 gemini-3.8-flash，思考档 low，经中转站走 Anthropic 协议）偶发把思考过程当成回复的一部分发出来，
+# **整段是中文、没有换行、没有任何标记**，最后才是真正的台词：
+#
+#     进化？这个词听起来像是小精灵升级了一样。 某群友 调侃「伊菈进化了」，回一句俏皮的吐槽/反问即可。
+#     保持自然，30-50字，不当客服，不加多余空行，可以带个动作。 短句回应：「进化？说得人家像什么魔兽进阶了一样嘛……」
+#     加上表情包或语音？刚才没发过表情包，可以配一张。不发语音，语音需要克制。进化？听起来好像什么魔物进阶了一样……
+#
+# 它不是 <think>、不是【…】、不是「标签：」开头的提纲，所以上面几道（looks_like_plan / _strip_outline_draft /
+# strip_english_preamble）都认不出来。共同特征是**模型在复述提示词里的规则**（字数、不当客服、不换行、动作、立绘/语音要不要发、
+# 「回一句…即可」），而这些话伊菈作为角色永远不会说。用「规则回声」词表识别：
+#   · 强特征（出现一个就算）：不当客服 / 多余空行 / 违禁AI词 / 纯文本一段 / 语音需要克制 / 短句回应 / 检查要求 …
+#   · 弱特征（分 7 组，至少命中两组才算）：字数、格式、人设规则、动作规则、立绘语音规划、「回一句…即可」、转述对方的话再下指令。
+# 命中后先重问一次（runtime/app.py `_retry_if_meta_leak`），重问也漏就用 `salvage_meta_leak` 取最后一段台词，取不出来才整条不发。
+_META_STRONG_RE = re.compile(
+    r'不当客服|别当客服|多余空行|违禁(?:AI)?词|纯文本一段|语音需要克制|短句回应|检查要求|审查指令|不自称AI|一条一段')
+_META_WEAK_RES = (
+    re.compile(r'\d{2}\s*[-~～—到至]\s*\d{2}\s*字|字数(?:合适|适中|符合|够|控制)|约\s*\d+\s*字'),
+    re.compile(r'不换行|无换行|单段|不加[^。！？\n]{0,4}空行'),
+    re.compile(r'称呼用|自称用|保持自然|符合(?:人设|性格)'),
+    re.compile(r'可以带个?动作|带一个动作|动作一个|一个动作'),
+    re.compile(r'(?:立绘|表情包?|语音)[^。！？\n]{0,10}(?:不用|不需要|不发|克制|可以配|没发过|发过|强行|配一张)'),
+    re.compile(r'回(?:一)?句[^。！？\n]{0,14}(?:即可|就行|就好)|即可[。！]|拟定|草拟|定稿|草稿|构思'),
+    re.compile(r'别长篇大论|不用\s*Markdown|是否发(?:立绘|表情)|先保持文字|也可以加一个|可以来一个'),
+    re.compile(r'(?m)^[^\n「]{0,12}(?:调侃|吐槽|询问|问|说|发了)[^\n「]{0,4}「[^」\n]{2,40}」[，,]\s*(?:回|要|需要|应该|可以)'),
+)
+# 结构特征：编号 + 粗体小标题（「1.  **用户输入分析**：」），一条就算
+_META_NUMBERED_RE = re.compile(r'(?m)^\s*\d+\.\s+\*\*[^*\n]{2,30}\*\*\s*[:：]')
+_META_ANY_RES = (_META_STRONG_RE,) + _META_WEAK_RES + (_META_NUMBERED_RE,)
+_SENTENCE_RE = re.compile(r'[^。！？!?\n]*[。！？!?]+[」』”"]?|[^。！？!?\n]+')
+_META_QUOTE_LABEL_RE = re.compile(r'^\s*[^\s：:「]{1,8}[:：]\s*[「“]')
+
+
+def detect_meta_leak(text: str) -> str:
+    """这条输出里有没有「模型复述规则/计划」的思考泄露？命中返回原因，没命中返回空串。"""
+    body = str(text or '')
+    if len(body) < 12:
+        return ''
+    strong = _META_STRONG_RE.search(body)
+    if strong:
+        return f'规则回声 {strong.group(0)!r}'
+    numbered = _META_NUMBERED_RE.search(body)
+    if numbered:
+        return f'编号分析 {numbered.group(0).strip()[:20]!r}'
+    groups = [index for index, pattern in enumerate(_META_WEAK_RES) if pattern.search(body)]
+    if len(groups) >= 2:
+        return f'规则回声（{len(groups)} 组）'
+    return ''
+
+
+def salvage_meta_leak(text: str) -> str:
+    """从泄露的输出里取出最后那段真正的台词；取不出来返回空串（调用方整条不发）。
+
+    做法：把全文切成句子，找到**最后一句**带规则回声的，它后面的才是台词。
+    必须同时满足：至少 8 个汉字、自己不再带规则回声、不以列表符号开头。
+    台词被抄了两遍（先草拟、后定稿）时只留第一遍。
+    """
+    body = str(text or '').strip()
+    if not body:
+        return ''
+    sentences = [item for item in _SENTENCE_RE.findall(body) if item.strip()]
+    last = -1
+    for index, sentence in enumerate(sentences):
+        if any(pattern.search(sentence) for pattern in _META_ANY_RES) or _META_QUOTE_LABEL_RE.match(sentence):
+            last = index
+    if last < 0 or last >= len(sentences) - 1:
+        return ''
+    candidate = ''.join(sentences[last + 1:]).strip()
+    candidate = re.sub(r'^[\s\-*•·：:，,。]+', '', candidate).strip()
+    head = candidate[:12]
+    if len(head) >= 10 and candidate.count(head) >= 2:
+        candidate = candidate[:candidate.find(head, 1)].strip()
+    if len(re.findall(r'[\u4e00-\u9fff]', candidate)) < 8 or detect_meta_leak(candidate):
+        return ''
+    return candidate
 
 
 # 模型有强烈的「用括号写舞台提示」倾向。伊菈的（）动作描写是有意设计、要发出去的，
@@ -489,7 +574,7 @@ def op_codes_to_plain(text: str, names: dict | None = None) -> str:
     """把收到的码转成模型能看懂的标记（入参前清洗，OP 为主、兼容 CQ）。
 
     `@` 一律折成 **`@名字`**：一开始这里写的是 `【@<id>】`，等于把一串数字喂给模型，
-    模型照猫画虎，自己回复里也开始 `【@9000000043】`（2026-11-04 线上原话）。
+    模型照猫画虎，自己回复里也开始 `【@9000000002】`（2026-11-04 线上原话）。
     QQ 的 `[OP:at,id=…,name=…]` 本来就带昵称，没理由丢掉；
     实在没有昵称（少数协议端不上报）才退成 `@某用户`，绝不再吐数字。
     """
@@ -507,6 +592,7 @@ def op_codes_to_plain(text: str, names: dict | None = None) -> str:
         return '@' + known if known else '@某用户'
 
     text = AT_CODE_RE.sub(_at, text)
+    text = re.sub(r'\[(?:OP|CQ):forward[^\]]*\]', '【合并转发聊天记录】', text)
     text = re.sub(r'\[(?:OP|CQ):image[^\]]*\]', '【图片】', text)
     text = re.sub(r'\[(?:OP|CQ):face[^\]]*\]', '【表情】', text)
     text = re.sub(r'\[(?:OP|CQ):record[^\]]*\]', '【语音】', text)
@@ -518,9 +604,25 @@ def op_codes_to_plain(text: str, names: dict | None = None) -> str:
     return text.strip()
 
 
+# Explicit upstream thought headers have no reliable final-answer boundary.
+# Reject the whole output before parsing actionable VOICE/REST/EMOTE tags.
+THOUGHT_HEADER_RE = re.compile(
+    r'(?im)^\s*(?:\*{1,2}|#{1,6}\s*)?\s*'
+    r'(?:🫧\ufe0f?\s*(?:thought|thinking|analysis)\b[^\n]*|'
+    r'(?:thought|thinking|analysis)\s*[:：]\s*)'
+)
+
+
+def has_thought_header(text: str) -> bool:
+    return bool(THOUGHT_HEADER_RE.search(text or ''))
+
+
 class Renderer:
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, relationship=None):
         self.config = config
+        # 关系服务（可为 None）：只用来问"这段关系到第几阶段了"，
+        # 好让高好感的私聊不被 1200 字的通用上限砍掉半句心里话。
+        self.relationship = relationship
         # 用户通过「加载立绘」加进来的图放 state 目录 —— 放 data/ 里的话，
         # OlivOS 每次重载都会把 data/ 整个删掉重建（见 config.get_state_dir 说明）
         self.emote_dir = get_state_dir() / 'emote'
@@ -547,6 +649,9 @@ class Renderer:
         self._emote_at: dict[str, list[float]] = {}      # 发图时间戳
         self._recent_replies: dict[str, list[bool]] = {}  # 最近几条回复带没带图
         self._lock = threading.Lock()
+        # 群聊「其他 AI」名单（由 Runtime 注入）：回复里登记过的昵称要断词，
+        # 免得被对方当成关键词再唤醒一次。为 None 时整段跳过（见 routing/group_other_ai.py）
+        self.store = None
 
     # ---------------- 立绘 ----------------
     def _candidates(self, key: str) -> list[str]:
@@ -628,7 +733,6 @@ class Renderer:
         now = time.time() if now is None else now
         gap = self._cfg_num('emote_min_gap_seconds', EMOTE_MIN_GAP_SECONDS)
         cap = self._cfg_num('emote_hourly_cap', EMOTE_HOURLY_CAP)
-        window = self._cfg_num('emote_window_replies', EMOTE_WINDOW_REPLIES)
         with self._lock:
             stamps = [t for t in self._emote_at.get(session, []) if now - t < 3600]
             recent = list(self._recent_replies.get(session, []))
@@ -663,7 +767,7 @@ class Renderer:
                     return ''
                 self._last_emote[session] = key
             self._note_emote(session, now)
-        return SEND_IMAGE % f'file:///{path.resolve()}'
+        return SEND_IMAGE % escape_message_text(f'file:///{path.resolve()}', parameter=True)
 
     def setup_emotes(self, source_dir: str) -> int:
         """从指定目录（含子目录）复制立绘进来，返回成功张数。
@@ -732,11 +836,36 @@ class Renderer:
     # ---------------- 渲染 ----------------
     def render(self, text: str, msg: IncomingMessage) -> RenderedReply | None:
         """清洗模型输出为可发送的回复。"""
-        if not text:
+        # 固定异常占位文案：直接丢弃，不重试、不入聊天上下文。
+        if text and ('找我有事请直接叫我名字' in text or 'ToT撰稿中' in text):
+            logger.warning('已丢弃隐身/撰稿占位回复')
+            return None
+        if not text or has_thought_header(text):
+            if text:
+                logger.warning('Blocked explicit thought header in model output')
             return None
         # 静默标记：主动/被动一视同仁，绝不让它漏进群里
         if is_silent_reply(text):
             return None
+        session = msg.session.as_text()
+
+        def _mask_text(value: str, *, protected_re: re.Pattern[str] | None = None) -> str:
+            if msg.is_group:
+                return mask_other_ai_names(value, self.store, session, protected_re=protected_re)
+            return value
+
+        # 规则回声型思考泄露（见 detect_meta_leak）：对原始输出判，优先取最后一段台词，取不出来才整条不发。
+        # runtime 通常已经先重问过一次；走到这里说明重问也漏了（或这条不能重问）。
+        meta_leak = detect_meta_leak(text) if self.config.get('meta_leak_guard_enabled', True) else ''
+        if meta_leak:
+            salvaged = salvage_meta_leak(text)
+            if salvaged:
+                logger.warning('已从思考泄露里取出台词（%s）：%r ← %r', meta_leak, salvaged[:60], text.strip()[:80])
+                text = salvaged
+            else:
+                logger.warning('回复整条都是规则复述/思考过程，整条不发（%s）：%r', meta_leak, text.strip()[:160])
+                fallback_text = str(self.config.get('reply_audit_fallback', '') or '').strip()
+                return RenderedReply(text=escape_message_text(_mask_text(fallback_text))) if fallback_text else None
         # 写稿备忘/提纲（模型把「给自己的备忘」当台词说了）：整条不发。
         # 必须放在所有清洗**之前**，对原始输出判——清洗之后它就不是这个形状了。
         plan_leak = looks_like_plan(text)
@@ -744,7 +873,7 @@ class Renderer:
             logger.warning('回复像是「写稿备忘」而不是台词，整条不发（%s）：%r',
                            plan_leak, text.strip()[:160])
             fallback_text = str(self.config.get('reply_audit_fallback', '') or '').strip()
-            return RenderedReply(text=fallback_text) if fallback_text else None
+            return RenderedReply(text=escape_message_text(_mask_text(fallback_text))) if fallback_text else None
         # 去掉代码围栏
         text = FENCE_RE.sub('', text).strip()
         # 思考过程/思维链/草稿：剥除混入的思考过程，防止模型思维链漏出到群里
@@ -800,31 +929,39 @@ class Renderer:
                 logger.warning('回复被审计拦截（%s）：%r', hit, text[:120])
                 fallback = str(self.config.get('reply_audit_fallback', '') or '').strip()
                 if fallback or rest_hit:
-                    return RenderedReply(text=fallback, rest_reason=rest_reason)
+                    return RenderedReply(text=escape_message_text(_mask_text(fallback)),
+                                         rest_reason=rest_reason)
                 return None
-        # 先归一化 @：仅允许 @ 当前发送者，且最多一次
-        allowed_at = SEND_AT % msg.sender_id
-        text = AT_TAG_RE.sub(
-            lambda m: allowed_at if m.group(1) == msg.sender_id else '【@某用户】',
-            text,
-        )
-        at_ops = re.findall(r'\[CQ:at,qq=[^,\]]+\]', text)
-        if len(at_ops) > 1:
-            first = at_ops[0]
-            idx = text.index(first) + len(first)
-            after = re.sub(r'\[CQ:at,qq=[^,\]]+\]', '', text[idx:])
-            text = text[:idx] + after
-        # 再剥离模型自带的其余所有码（OP 与 CQ 都剥，防止模型注入图片/路径）。
-        # 必须**交替剥到稳定**：模型写 `[O[CQ:x]P:at,id=all]` 时，先剥 OP 再剥 CQ，
-        # 内层被拿掉后会重新拼出一个合法 OP 码，一遍过就漏了（2026-11-03 审查发现）。
-        for _ in range(3):
-            before = text
-            text = OP_TAG_RE.sub(lambda m: m.group(0) if m.group(0) == allowed_at else '', text)
-            text = CQ_TAG_RE.sub(lambda m: m.group(0) if m.group(0) == allowed_at else '', text)
-            if text == before:
-                break
+        # 动作和昵称都用临时标记避开清洗。每次渲染生成独立前缀，避免删除标签时拼出同名标记。
+        marker = '\ue000' + secrets.token_urlsafe(8)
+        actions: dict[str, str] = {}
+        mentions: dict[str, str] = {}
+
+        def _placeholder(value: str, *, action: bool) -> str:
+            token = f'{marker}{len(actions) + len(mentions)}\ue001'
+            (actions if action else mentions)[token] = value
+            return token
+
+        at_used = False
+
+        def _at_action(match: re.Match) -> str:
+            nonlocal at_used
+            sender_id = str(msg.sender_id)
+            # all、分隔符或嵌套语法绝不成为目标参数。
+            valid_id = sender_id not in ('', 'all') and not re.search(r'[\s,\[\]&]', sender_id)
+            if match.group(1) != sender_id or not valid_id:
+                return '【@某用户】'
+            if at_used:
+                return ''
+            at_used = True
+            return _placeholder(SEND_AT % escape_message_text(sender_id, parameter=True), action=True)
+
+        text = AT_TAG_RE.sub(_at_action, text)
+        # 删除完整的模型码时保留边界空格，避免删除内层后重组出外层新码。
+        text = OP_TAG_RE.sub(' ', text)
+        text = CQ_TAG_RE.sub(' ', text)
         # 模型会把「@某人」写成【@数字】——她是照着上下文里 `【@<id>】` 的旧格式学的
-        # （2026-11-04 线上原话：`【@9000000043】我刚才明明讲了流血电弧…`）。
+        # （2026-11-04 线上原话：`【@9000000002】我刚才明明讲了流血电弧…`）。
         # 数字对群里读者没有意义，所以这里统一收口：
         #   @到当前发言人 → 他的昵称；不认识的人 → @某用户；括号一律去掉。
         source = text
@@ -833,7 +970,8 @@ class Renderer:
             token = (match.group(1) or '').strip()
             if token.isdigit():
                 if token == str(msg.sender_id) and msg.sender_name:
-                    shown = '@' + msg.sender_name
+                    # 昵称先冻结成文本片段，避免其中的 EMOTE 等标记再次触发动作解析。
+                    shown = _placeholder('@' + msg.sender_name, action=False)
                 else:
                     shown = '@某用户'
             else:
@@ -846,14 +984,13 @@ class Renderer:
 
         text = AT_BRACKET_RE.sub(_at_text, text)
         text = AT_BARE_NUMBER_RE.sub(
-            lambda m: '@' + msg.sender_name if (m.group(1) == str(msg.sender_id)
-                                                and msg.sender_name) else '@某用户',
+            lambda m: _placeholder('@' + msg.sender_name, action=False)
+            if (m.group(1) == str(msg.sender_id) and msg.sender_name) else '@某用户',
             text,
         )
         # 剥除称呼时误带的纯数字 QQ 账号（例如 "某人(1000000001)" -> "某人"）
         text = re.sub(r'\s*[（(]\s*\d{5,12}\s*[）)]', '', text)
         # 表情：一条消息最多一张，同一会话不连用同一张
-        session = msg.session.as_text()
         state = {'used': False}
 
         # 兼容处理：若模型误写成了【图片:名称】或[图片:名称]，自动纠正为 [EMOTE:名称]
@@ -871,22 +1008,48 @@ class Renderer:
             op = self.emote_message(match.group(1), session=session)
             if op:
                 state['used'] = True
-            return op
+            return _placeholder(op, action=True) if op else ''
 
         text = EMOTE_RE.sub(_emote, text)
         # 彻底清除模型输出的任何裸【图片】/【表情】/（图片）及【发送了表情包:...】占位文字，杜绝将占位符发进群聊
         text = re.sub(r'[【\[［(（]\s*(?:发送了(?:表情包|表情|图片|立绘|语音)|图片|表情|立绘|image|pic)[^】\]］)）]*[】\]］)）]', '', text)
         # 记一笔「这条回复带没带图」——节流的滑动窗口要用
         self._note_reply(session, state['used'])
-        # 形态整备：折叠空行、去掉重复的开头省略号（见方法上的说明）
-        text = self._tidy_reply(text, session)
+        # 形态整备：群聊统一成单段，私聊保留正常分段（见方法说明）。
+        text = self._tidy_reply(text, session, single_paragraph=msg.is_group)
         # 长度上限
         max_len = int(self.config.get('max_reply_chars', 1200))
+        # 高阶好感放宽：最亲密的阶段正是她会大段说心事的时候，
+        # 1200 字一刀切会把话截在半句——这是玩家最容易察觉的"她话到嘴边又咽回去"。
+        if max_len > 0 and not msg.is_group and self.relationship is not None:
+            try:
+                stage = self.relationship.stage_for(msg)
+            except Exception:  # noqa: BLE001 - 读不到阶段就按通用上限走
+                stage = None
+            if stage is not None:
+                if stage >= 5:
+                    max_len = int(max_len * 2)
+                elif stage >= 4:
+                    max_len = int(max_len * 1.5)
         if len(text) > max_len:
+            # 截断落进动作/昵称标记时退回片段起点，避免发出半个内部标记。
+            for token in (*actions, *mentions):
+                start = text.find(token)
+                if start >= 0 and start < max_len < start + len(token):
+                    max_len = start
+                    break
             text = text[:max_len].rstrip() + '…'
         text = text.strip()
         if not text:
             return _drop()
+        # 回填可见昵称后统一断词，低档按整条回复记一次机会。只有真实动作切开文本。
+        for token, mention in mentions.items():
+            text = text.replace(token, mention)
+        action_re = re.compile('(' + '|'.join(map(re.escape, actions)) + ')') if actions else None
+        text = _mask_text(text, protected_re=action_re)
+        # 编码用户可见文本，再原样还原程序动作。
+        parts = action_re.split(text) if action_re is not None else [text]
+        text = ''.join(actions[part] if part in actions else escape_message_text(part) for part in parts)
         return RenderedReply(text=text, voice_payload=voice_payload,
                              rest_reason=rest_reason)
 
@@ -897,26 +1060,28 @@ class Renderer:
     _ELLIPSIS_HEAD_RE = re.compile(r'^\s*(?:…{1,}|\.{3,}|。{2,})+\s*')
     _BLANK_LINE_RE = re.compile(r'\n\s*\n+')
 
-    def _tidy_reply(self, text: str, session: str) -> str:
+    def _tidy_reply(self, text: str, session: str, *, single_paragraph: bool = False) -> str:
         """把模型输出整成「一条聊天消息」的样子。
 
-        ① **折叠空行**：模型爱写成好几个段落，中间还空行，在 QQ 里看着像刷屏。
-           连续空行压成一个换行，行首行尾的空白也去掉。
+        群聊中的一条回复统一压成单段，避免模型把草稿式多行文本直接显示成
+        多条视觉消息；私聊仍按配置保留正常分段。
+        ① **折叠空行**：连续空行压成一个换行，行首行尾的空白也去掉。
         ② **剥掉重复的开头省略号**：她连着两条都以「……」开头就太假了。
-           上一条已经这么开头、这条又是，就把这条开头的省略号去掉
-           （首部省略号只是语气，剥掉不损失信息：「……嗯。」→「嗯。」）。
         ③ **剥掉结尾句号**：中文聊天里句号看着像生气或者冷淡，真人几乎不打。
-           这是中文 IM 的硬约定，模型十有八九会带，所以用代码剥。
         """
         if not text:
             return text
-        # ① 空行折叠与两段式短句合并（防两截式回复刷屏）
+        # ① 先统一换行编码，再折叠空行与两段式短句，避免裸 CR 绕过 split('\n')。
+        text = str(text).replace('\r\n', '\n').replace('\r', '\n')
         text = self._BLANK_LINE_RE.sub('\n', text)
-        if self.config.get('collapse_short_multiline', False):
-            lines = [line.strip() for line in text.split('\n') if line.strip()]
+        lines = [line.strip() for line in text.split('\n') if line.strip()]
+        if single_paragraph:
+            # 群聊的一条回复就是一段；模型的普通换行不能变成多条视觉消息。
+            text = ' '.join(lines)
+        elif self.config.get('collapse_short_multiline', False):
             if len(lines) == 2 and len(text) < 70 and not any(lines[0].startswith(c) for c in ('-', '*', '1.', '2.')):
                 punc = ('，', '。', '！', '？', '…', '~', '、', ',', '!', '?')
-                first, second = lines[0], lines[1]
+                first, second = lines
                 if first.endswith(punc):
                     text = f'{first} {second}'
                 else:
@@ -924,8 +1089,8 @@ class Renderer:
             else:
                 text = '\n'.join(lines)
         else:
-            text = '\n'.join(line.strip() for line in text.split('\n'))
-        text = text.strip('\n')
+            text = '\n'.join(lines)
+        text = text.strip()
         if not text:
             return text
         # ② 重复的开头省略号
@@ -982,6 +1147,8 @@ class Renderer:
             parts = re.split(r'</(?:think|thought)>', text, maxsplit=1, flags=re.IGNORECASE)
             if len(parts) > 1:
                 text = parts[1]
+            else:
+                return ''  # An unclosed thought block has no safe answer boundary.
 
         # ② 检查是否包含元分析 / 思考规划特征（文本草稿模式）
         meta_patterns = [

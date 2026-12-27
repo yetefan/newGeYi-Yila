@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>伊菈 · 卡牌管理</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f5f2;
+      color: #292633;
+      font:
+        15px/1.65 "Microsoft YaHei",
+        sans-serif;
+    }
+    aside {
+      background: #211e2c;
+      color: white;
+      width: 212px;
+      position: fixed;
+      inset: 0 auto 0 0;
+      padding: 18px 16px;
+      overflow: auto;
+    }
+    h1 {
+      font: 26px STZhongsong;
+      margin: 0 0 6px;
+    }
+    h2 {
+      font-size: 26px;
+      margin: 0 0 16px;
+    }
+    h3 {
+      margin: 8px 0;
+    }
+    main {
+      margin-left: 212px;
+      padding: 32px 4%;
+      max-width: 1640px;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      border: 1px solid #dad7de;
+      background: white;
+      color: inherit;
+      padding: 8px 12px;
+      border-radius: 8px;
+      max-width: 100%;
+    }
+    button {
+      cursor: pointer;
+      margin: 3px;
+    }
+    button:hover {
+      border-color: #a44c60;
+      color: #a43b59;
+    }
+    button.primary,
+    aside button.active {
+      background: #9c3855;
+      color: white;
+      border-color: transparent;
+    }
+    aside button {
+      display: block;
+      width: 100%;
+      margin: 1px 0;
+      background: none;
+      text-align: left;
+      border: none;
+      color: #ede9f4;
+    }
+    aside button:hover {
+      background: #41374d;
+      color: white;
+    }
+    aside select {
+      color: #222;
+      width: 100%;
+      margin: 8px 0;
+    }
+    section,
+    article {
+      background: white;
+      border: 1px solid #e8e4e6;
+      padding: 20px;
+      border-radius: 14px;
+      margin: 12px 0;
+      overflow-wrap: anywhere;
+    }
+    article {
+      padding: 10px;
+      margin: 0;
+    }
+    article img {
+      width: 100%;
+      height: 174px;
+      object-fit: contain;
+      background: #eeedf0;
+      border-radius: 7px;
+    }
+    small,
+    .hint {
+      color: #797280;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 14px;
+      margin: 6px 0;
+    }
+    label.tick {
+      display: inline-flex;
+      flex-direction: row;
+      align-items: center;
+      margin-right: 15px;
+    }
+    input[type="checkbox"] {
+      accent-color: #9c3855;
+      width: 18px;
+      height: 18px;
+    }
+    textarea {
+      min-height: 84px;
+    }
+    select[multiple] {
+      min-height: 105px;
+    }
+    input[type="color"] {
+      height: 43px;
+      width: 100%;
+    }
+    .grid,
+    .fields {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .grid {
+      grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
+    }
+    .split {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 20px;
+    }
+    .sticky {
+      position: sticky;
+      top: 15px;
+      align-self: start;
+    }
+    .preview {
+      display: block;
+      max-height: 70vh;
+      max-width: 100%;
+      margin: 0 auto;
+      cursor: grab;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .metric {
+      font-size: 30px;
+      font-weight: bold;
+    }
+    .danger {
+      color: #a32244;
+    }
+    .tag {
+      border-radius: 8px;
+      background: #eee9f2;
+      color: #5a4668;
+      padding: 4px 10px;
+    }
+    #notice {
+      position: fixed;
+      bottom: 16px;
+      right: 22px;
+      z-index: 5;
+      white-space: pre-wrap;
+      max-width: 70%;
+      max-height: 60vh;
+      overflow: auto;
+      background: #292333;
+      color: white;
+      padding: 13px;
+      border-radius: 8px;
+    }
+    #notice:empty {
+      display: none;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font:
+        14px/1.6 Consolas,
+        "Microsoft YaHei";
+    }
+    body.lab aside {
+      background: #144749;
+    }
+    details {
+      margin: 8px 0;
+    }
+    summary {
+      cursor: pointer;
+    }
+    progress {
+      accent-color: #95344d;
+      width: 100%;
+    }
+    input[type="file"] {
+      width: 100%;
+    }
+    @media (max-width: 950px) {
+      aside {
+        position: static;
+        width: auto;
+      }
+      aside button {
+        width: auto;
+        display: inline-block;
+      }
+      main {
+        margin: 0;
+        padding: 15px;
+      }
+      .split {
+        grid-template-columns: 1fr;
+      }
+      .sticky {
+        position: static;
+      }
+    }
+    .term-picker {
+      margin: 14px 0 6px;
+      padding: 14px;
+      border: 1px solid #e5e0e5;
+      border-radius: 12px;
+      background: #faf9f7;
+    }
+    .term-picker input {
+      flex: 1;
+      min-width: 145px;
+    }
+    .term-picker .bar {
+      margin: 6px 0;
+    }
+    .term-picker summary {
+      font-size: 14px;
+      color: #62586c;
+    }
+    .term-picker details .bar {
+      max-height: 180px;
+      overflow: auto;
+    }
+    .term-picker button {
+      padding: 5px 10px;
+      font-size: 14px;
+    }
+    .effect-preview {
+      background: #f8f2f4;
+      border-left: 3px solid #9c3855;
+      color: #65253a;
+      font-weight: 600;
+      line-height: 1.75;
+      padding: 12px 15px;
+      border-radius: 4px 10px 10px 4px;
+      margin: 12px 0;
+    }
+    .easy-effect > .bar strong {
+      margin-right: auto;
+    }
+    .easy-effect > .bar button {
+      font-size: 13px;
+      padding: 4px 9px;
+      margin: 0;
+    }
+    .easy-fields,
+    .choice-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+      gap: 10px 16px;
+    }
+    .easy-fields label,
+    .choice-grid label {
+      min-width: 0;
+      font-weight: 600;
+    }
+    .easy-fields select,
+    .easy-fields input {
+      width: 100%;
+      font-weight: 400;
+      text-overflow: ellipsis;
+    }
+    .easy-fields small,
+    .acquisition small,
+    .guide {
+      display: block;
+      color: #625b6e;
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 1.5;
+    }
+    .easy-effect details {
+      border-top: 1px solid #ebe7ec;
+      padding: 12px 0 2px;
+      margin: 10px 0 0;
+    }
+    .easy-effect summary {
+      font-weight: 500;
+      font-size: 14px;
+      color: #62506d;
+    }
+    .easy-effect details[open] summary {
+      margin-bottom: 10px;
+    }
+    label.choice {
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 10px;
+      border: 1px solid #dedbe2;
+      padding: 12px;
+      border-radius: 10px;
+      margin: 0;
+      cursor: pointer;
+    }
+    label.choice input {
+      flex-shrink: 0;
+      margin: 2px 0;
+    }
+    label.choice:has(:checked) {
+      background: #fbf4f6;
+      border-color: #bf798d;
+    }
+    .choice strong {
+      display: block;
+      margin-bottom: 4px;
+    }
+    .acquisition .subpanel {
+      padding: 14px;
+      margin-top: 12px;
+      background: #f8f7f5;
+      border-radius: 10px;
+    }
+    .subpanel .choice-grid {
+      margin: 8px 0 12px;
+    }
+    .acquisition .guide[hidden] {
+      display: none;
+    }
+    .acquisition .choice-grid + .guide {
+      color: #8f3c23;
+    }
+    .split > * {
+      min-width: 0;
+    }
+
+    .brand button {
+      display: none;
+    }
+    .brand + div {
+      font-size: 13px;
+      color: #ded6e6;
+    }
+    aside label {
+      flex-direction: row;
+      align-items: center;
+      gap: 12px;
+    }
+    aside select {
+      width: auto;
+      min-width: 0;
+      flex: 1;
+      padding: 5px 8px;
+      margin: 2px 0;
+    }
+    .nav-group {
+      padding: 9px 0;
+      border-top: 1px solid #ffffff24;
+    }
+    .nav-group strong {
+      display: block;
+      font-size: 12px;
+      color: #c6bbcf;
+      letter-spacing: 2px;
+      margin: 0 10px 4px;
+    }
+    .nav-group button {
+      padding: 5px 12px;
+    }
+    aside button.active,
+    aside button.active:hover {
+      background: #9c3855;
+      box-shadow: inset 3px 0 #f7c4a0;
+      font-weight: bold;
+    }
+    aside > button {
+      border: 1px solid #ffffff42;
+      text-align: center;
+      font-size: 14px;
+    }
+    .top-save {
+      float: right;
+      margin-top: -60px;
+    }
+    .section-menu {
+      display: flex;
+      flex-wrap: wrap;
+      border-bottom: 1px solid #ded9db;
+      gap: 0 8px;
+      margin: 0 0 18px;
+    }
+    .section-menu button {
+      margin: 0;
+      border: 0;
+      border-bottom: 3px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      padding: 10px 14px;
+    }
+    .section-menu button.current {
+      color: #963650;
+      border-color: currentColor;
+      font-weight: bold;
+    }
+    @media (max-width: 950px) {
+      aside {
+        padding: 10px 16px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .brand h1 {
+        font-size: 21px;
+        margin: 0;
+      }
+      .brand button {
+        display: block;
+        width: auto;
+        border: 1px solid #ffffff45;
+        padding: 5px 10px;
+      }
+      aside:not(.expanded) > :not(.brand):not(.brand + div) {
+        display: none;
+      }
+      .nav-group {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 3px;
+      }
+      .nav-group strong {
+        grid-column: 1/-1;
+      }
+      .nav-group button {
+        padding: 7px 2px;
+        text-align: center;
+        font-size: 14px;
+      }
+      .section-menu {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 3px;
+      }
+      .section-menu button {
+        font-size: 14px;
+        padding: 8px 0;
+      }
+      .top-save {
+        margin-top: -58px;
+        font-size: 14px;
+      }
+    }
+  </style>
+  <aside id="side"></aside>
+  <main id="main">正在验证本机管理会话…</main>
+  <div id="notice"></div>
+  <script src="/ui.js"></script>
+</html>

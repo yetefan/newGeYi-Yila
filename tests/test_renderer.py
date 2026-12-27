@@ -1,7 +1,7 @@
 # -*- encoding: utf-8 -*-
 """渲染层回归：模型的「内心草稿 / 英文前言」一个字都不许漏进群。
 
-背景（2026-10-30 线上）：小群 9000000045 收到一条完整的条列提纲——
+背景（2026-10-30 线上）：小群 9000000006 收到一条完整的条列提纲——
 
     赛博刀子：
     - 夸伊菈厉害，但安抚熠暗…
@@ -22,6 +22,8 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 # 与 test_config 一样：必须在 import newGeYi 之前把状态目录指到临时目录
 os.environ.setdefault('GEYI_DATA_DIR', tempfile.mkdtemp(prefix='geyi_render_tests_'))
@@ -33,6 +35,8 @@ from newGeYi.presentation.renderer import (  # noqa: E402
     looks_like_plan,
     op_codes_to_plain,
 )
+from newGeYi.routing import group_other_ai  # noqa: E402
+from newGeYi.storage.database import SQLiteStore  # noqa: E402
 
 # 线上原样（去掉了群号等无关内容）
 LEAK = (
@@ -74,7 +78,7 @@ class OutlineDraftTest(unittest.TestCase):
         self.assertFalse(out.startswith('I should'), out)
         self.assertIn('诶？今天是万圣节吗？', out)
 
-        # ② 冒号 + 引号收尾（2026-10-30 大群 9000000042，原文照抄）
+        # ② 冒号 + 引号收尾（2026-10-30 大群 9000000005，原文照抄）
         raw2 = ('Here\'s what I\'ll say: "哼哼，这种事情不用搜也是刻在直觉里的嘛！'
                 '而且歌靡难道不觉得现在的我才是最棒的吗～"')
         out2 = self.renderer._strip_thinking_process(raw2)
@@ -115,7 +119,7 @@ class OutlineDraftTest(unittest.TestCase):
             self.assertFalse(is_silent_reply(sample), f'正常回复被判成哨兵: {sample!r}')
 
 
-# 2026-11-01 线上原样（小群 9000000044，B 站愚人节剧情视频触发的主动搭话）：
+# 2026-11-01 线上原样（小群 9000000003，B 站愚人节剧情视频触发的主动搭话）：
 # 模型把「写给自己的写稿备忘」整段发了出去
 PLAN_LEAK = (
     '（或者顺着刚才聊的边狱话题发出来的），作为伊菈，可以结合愚人节剧情被创飞的梗、'
@@ -126,7 +130,7 @@ PLAN_LEAK = (
 )
 
 SESSION = SessionKey(bot_hash='hash', platform='qq', sdk='onebot',
-                     session_type='group', host_id='-', target_id='9000000044')
+                     session_type='group', host_id='-', target_id='9000000003')
 
 
 def fake_msg() -> IncomingMessage:
@@ -136,6 +140,44 @@ def fake_msg() -> IncomingMessage:
         raw_text='', is_group=True, mentioned_bot=False,
         event=None, proc=None, arrival_seq=1, sender_is_bot=False,
     )
+
+
+class ExplicitThoughtLeakTest(unittest.TestCase):
+    def test_actual_long_mixed_output_is_blocked(self):
+        raw = ("🫧thought\n"
+               "Let's include an emote and maybe a voice since Yiyi asked me to mock him! "
+               "Let's check emote rules: didn't use one in the last 5 turns, so  or  or  fits great. "
+               "And a voice! Let's use  and .\n"
+               "Wait: . Let's just speak to Yiyi and mock him! Or just don't put names in the voice line "
+               "except Yiyi if needed. Let's keep voice line simple."
+               "哼哼哼，伊伊都发话了，本大小姐当然要来看笑话啦～"
+               "连自己都承认是反买明灯了还在那做白日梦呢，杂鱼奶龙去打工还债的时候可别哭鼻子呀")
+        self.assertIsNone(Renderer({}).render(raw, fake_msg()))
+
+    def test_short_long_and_actionable_drafts_are_blocked(self):
+        for head in ('🫧thought', '**🫧thought**', '🫧 thinking', 'Thought:', 'Analysis:'):
+            for body in ('Let me plan. 你好', 'Let me plan. ' * 100 + '你好',
+                         '[REST:谩骂][VOICE:撒娇|Hello]你好'):
+                with self.subTest(head=head, body=body[:30]):
+                    self.assertIsNone(Renderer({}).render(head + '\n' + body, fake_msg()))
+
+    def test_normal_short_english_and_chinese_are_preserved(self):
+        for raw in ('Hello!', 'thoughtful 这个词是什么意思呀', '我在想：今天吃什么呢'):
+            rendered = Renderer({}).render(raw, fake_msg())
+            self.assertIsNotNone(rendered)
+            self.assertEqual(rendered.text, raw)
+
+    def test_unclosed_xml_is_dropped(self):
+        self.assertEqual(Renderer._strip_thinking_process('<think>I need to plan first'), '')
+
+    def test_clear_is_per_conversation(self):
+        from newGeYi.context.live_context import LiveContextStore
+        live = LiveContextStore()
+        live.append('one', 1, 'assistant', '🫧thought')
+        live.append('two', 1, 'assistant', '你好')
+        live.clear('one')
+        self.assertEqual(live.snapshot('one', 2), [])
+        self.assertEqual(live.snapshot('two', 2)[0]['content'], '你好')
 
 
 class PlanLeakTest(unittest.TestCase):
@@ -184,7 +226,7 @@ class PlanLeakTest(unittest.TestCase):
 class AtCodeTest(unittest.TestCase):
     """@ 不许再变成一串数字。
 
-    2026-11-04 线上原话：`【@9000000043】我刚才明明讲了流血电弧和毒震波呀！`
+    2026-11-04 线上原话：`【@9000000002】我刚才明明讲了流血电弧和毒震波呀！`
     —— 模型是照着上下文里 `【@<id>】` 的旧格式学的：`op_codes_to_plain` 以前把
     `[OP:at,id=…,name=梦语熙]` 里的昵称丢掉，只吐 id。
     """
@@ -194,7 +236,7 @@ class AtCodeTest(unittest.TestCase):
 
     # ---- 入参：OP / CQ 的 @ 码 → @名字 ----
     def test_op_at_uses_name(self):
-        self.assertEqual(op_codes_to_plain('[OP:at,id=2933419998,name=伊菈] 你好'),
+        self.assertEqual(op_codes_to_plain('[OP:at,id=9000000007,name=伊菈] 你好'),
                          '@伊菈 你好')
 
     def test_cq_at_uses_name(self):
@@ -235,6 +277,86 @@ class AtCodeTest(unittest.TestCase):
         out = self.renderer.render('（探头）在呢！', fake_msg())
         self.assertIsNotNone(out)
         self.assertEqual(out.text, '（探头）在呢！')
+
+
+class OtherAiNicknameTest(unittest.TestCase):
+    def setUp(self):
+        self.renderer = Renderer({})
+        self.store = SQLiteStore(':memory:')
+        self.addCleanup(self.store.close)
+        self.renderer.store = self.store
+        self.session = SESSION.as_text()
+        group_other_ai.add_entry(self.store, self.session, '1000000001', '小星')
+        self.msg = replace(fake_msg(), sender_name='小星')
+
+    def test_numeric_mentions_follow_high_and_off_modes(self):
+        for raw in ('【@1000000001】好呀', '@1000000001 好呀'):
+            with self.subTest(raw=raw):
+                group_other_ai.set_mode(self.store, self.session, '高')
+                self.assertEqual(self.renderer.render(raw, self.msg).text, '@小\u200b星 好呀')
+                group_other_ai.set_mode(self.store, self.session, '关')
+                self.assertEqual(self.renderer.render(raw, self.msg).text, '@小星 好呀')
+
+    def test_low_shares_one_allowance_between_mentions_and_body(self):
+        group_other_ai.set_mode(self.store, self.session, '低')
+        raw = '【@1000000001】小星[OP:at,id=1000000001]小星'
+        self.assertEqual(self.renderer.render(raw, self.msg).text,
+                         '@小星 小\u200b星[CQ:at,qq=1000000001]小\u200b星')
+        self.assertEqual(self.renderer.render('@1000000001 好呀', self.msg).text,
+                         '@小\u200b星 好呀')
+
+    def test_removed_emote_can_join_a_name_but_real_emote_separates_text(self):
+        raw = '小[EMOTE:小星]星'
+        image = '[CQ:image,file=file:///小星.png]'
+        with patch.object(self.renderer, 'emote_message', side_effect=['', image]):
+            self.assertEqual(self.renderer.render(raw, self.msg).text, '小\u200b星')
+            self.assertEqual(self.renderer.render(raw, self.msg).text, f'小{image}星')
+
+    def test_truncated_name_does_not_use_its_low_mode_allowance(self):
+        group_other_ai.set_mode(self.store, self.session, '低')
+        self.renderer.config['max_reply_chars'] = 4
+        self.assertEqual(self.renderer.render('你好，小星', self.msg).text, '你好，小…')
+        self.assertEqual(self.renderer.render('小星好呀', self.msg).text, '小星好呀')
+        self.assertEqual(self.renderer.render('小星好呀', self.msg).text, '小\u200b星好呀')
+
+    def test_action_like_nickname_still_masks_as_literal_text(self):
+        msg = replace(self.msg, sender_name='[EMOTE:小星]')
+        with patch.object(self.renderer, 'emote_message') as emote:
+            out = self.renderer.render('【@1000000001】好呀', msg)
+        emote.assert_not_called()
+        self.assertEqual(out.text, '@&#91;EMOTE:小\u200b星&#93; 好呀')
+
+    def test_audit_fallback_masks_even_inside_literal_action_like_text(self):
+        self.renderer.config['reply_audit_fallback'] = '[EMOTE:小星]'
+        for rejected in ('构思：这剧情太创了', 'password=12345678'):
+            with self.subTest(rejected=rejected):
+                self.assertEqual(self.renderer.render(rejected, self.msg).text,
+                                 '&#91;EMOTE:小\u200b星&#93;')
+
+
+class MultilineReplyTest(unittest.TestCase):
+    """群聊输出必须是一段，私聊仍保留显式分段。"""
+
+    def test_group_reply_collapses_all_newline_forms(self):
+        renderer = Renderer({'collapse_short_multiline': False})
+        raw = '第一句\r\n\r\n第二句\n第三句\r第四句'
+        out = renderer.render(raw, fake_msg())
+        self.assertIsNotNone(out)
+        self.assertNotIn('\n', out.text)
+        self.assertNotIn('\r', out.text)
+        self.assertEqual(out.text, '第一句 第二句 第三句 第四句')
+
+    def test_private_reply_keeps_intentional_paragraphs(self):
+        renderer = Renderer({'collapse_short_multiline': False})
+        private_session = SessionKey('hash', 'qq', 'onebot', 'private', '-', '1000000001')
+        msg = IncomingMessage(
+            session=private_session, message_id='1', sender_id='1000000001', sender_name='赛博刀子',
+            text='你好', raw_text='', is_group=False, mentioned_bot=False,
+            event=None, proc=None, arrival_seq=1, sender_is_bot=False,
+        )
+        out = renderer.render('第一段\n第二段', msg)
+        self.assertIsNotNone(out)
+        self.assertEqual(out.text, '第一段\n第二段')
 
 
 if __name__ == '__main__':

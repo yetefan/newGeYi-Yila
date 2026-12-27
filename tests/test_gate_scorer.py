@@ -259,17 +259,23 @@ class EscalationLadderTest(unittest.TestCase):
     """升级档位：暴击起手 / 逐级加强 / 没用的档位自动下架。"""
 
     def test_default_plan_is_three_levels(self):
+        from unittest.mock import patch
         gate = make_gate(active_prd_crit_rate=0.01)
-        plan = gate.cycle_plan('s1')
+        with patch('newGeYi.routing.prd.hit', return_value=False):
+            plan = gate.cycle_plan('s1')
         self.assertEqual(plan.levels, (0, 1, 2))
         self.assertEqual(plan.start_level, 0)
 
     def test_crit_starts_higher(self):
+        from unittest.mock import patch
         gate = make_gate(active_prd_crit_rate=1.0, active_prd_strong_at=4)
-        self.assertEqual(gate.cycle_plan('s1').start_level, 1)
-        gate._set('active_drought', 's1', 4)
-        self.assertEqual(gate.cycle_plan('s1').start_level, 2)
-        self.assertEqual(gate.cycle_plan('s1').levels, (2,))
+        # Production intentionally clamps configured 1.0 to 0.99; exercise this
+        # branch explicitly instead of relying on a 99% random outcome.
+        with patch('newGeYi.routing.prd.hit', return_value=True):
+            self.assertEqual(gate.cycle_plan('s1').start_level, 1)
+            gate._set('active_drought', 's1', 4)
+            self.assertEqual(gate.cycle_plan('s1').start_level, 2)
+            self.assertEqual(gate.cycle_plan('s1').levels, (2,))
 
     def test_burst_can_be_disabled(self):
         gate = make_gate(active_burst_max_attempts=1, active_prd_crit_rate=1.0)

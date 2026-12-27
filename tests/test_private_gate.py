@@ -135,8 +135,8 @@ class PrivateGateTest(unittest.TestCase):
     def test_usage_text_mentions_mode_and_quota(self):
         self.config['private_daily_quota'] = 5
         text = self.gate.usage_text('h:qq:onebot:private:-:1111')
-        self.assertIn('全体私聊今日', text)
-        self.assertIn('限额 5', text)
+        self.assertIn('大家私聊我今天一共', text)
+        self.assertIn('上限 5', text)
 
     # ---- 拥挤收紧（2026-11-07）----
     def test_squeeze_lowers_user_quota_when_global_busy(self):
@@ -151,7 +151,7 @@ class PrivateGateTest(unittest.TestCase):
             self.gate.commit(make_private_msg(uid).session.as_text())   # 全局用到 5 条 = 50%
         self.assertTrue(self.gate.squeezed())
         self.assertEqual(self.gate._effective_user_quota(), 3)
-        self.assertIn('拥挤', self.gate.usage_text())
+        self.assertIn('人太多啦', self.gate.usage_text())
 
     def test_squeeze_disabled_when_ratio_zero(self):
         self.config.update({'private_daily_quota': 60,
@@ -243,8 +243,8 @@ class PrivateGateTest(unittest.TestCase):
                             'private_daily_quota_sponsor': 120,
                             'sponsor_ids': ['8888']})
         text = self.gate.usage_text('h:qq:onebot:private:-:8888')
-        self.assertIn('赞助者', text)
-        self.assertIn('限额 120', text)
+        self.assertIn('是赞助我的人呢', text)
+        self.assertIn('上限 120', text)
 
 
 class PrivateGateRoutingTest(unittest.TestCase):
@@ -264,6 +264,7 @@ class PrivateGateRoutingTest(unittest.TestCase):
         self.rt.config['private_daily_quota_global'] = 0
         self.uid = '9%06d' % next(_SEQ)
         self.submitted = []
+        self.rt.private_turns = None  # 本用例直测 PrivateGate 同步路由，不走防抖定时器
         self.rt.scheduler.submit = lambda msg, kind: (self.submitted.append(kind), True)[1]
 
     def _route(self, text, uid=None):

@@ -1,0 +1,28 @@
+*{box-sizing:border-box}
+body{margin:0;color:#e5e3dd;background:radial-gradient(ellipse at top,#16233b,#060a14 74%);min-height:100vh;font:14px "Microsoft Yahei",sans-serif}
+header,main{width:min(96vw,1280px, 115vh);margin:auto}
+header,nav,section,label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:6vh;min-height:46px}
+h1,.caption b{font:normal clamp(17px,2.4vh,24px) SimSun,serif;color:#ffdd9b;letter-spacing:.13em}
+span,small,p,a{color:#97b1cb}a{text-decoration:none}
+#frame{position:relative;overflow:hidden;aspect-ratio:16/9;border-radius:12px;box-shadow:0 0 0 1px #b69e6e75,0 12px 40px #0007;isolation:isolate}
+#world,#sky,#actors,#world canvas,.caption,#error{position:absolute;inset:0}
+#world{width:1280px;height:720px;transform-origin:top left}
+#sky{inset:-18px;background:linear-gradient(#0003,#08102333),url(../astral.png) center/cover}
+#world canvas{pointer-events:none;mix-blend-mode:screen}
+.actor{position:absolute;width:176px;height:252px;border:4px double #fcd481;border-radius:18px;background:#111a2b;box-shadow:0 14px 36px #010416,0 0 18px #edd28955;overflow:hidden}
+.actor img{width:100%;height:100%;object-fit:cover;object-position:50% 32%}
+.actor strong{position:absolute;bottom:0;left:0;right:0;text-align:center;padding:45px 0 16px;font:22px SimSun,serif;letter-spacing:2px;background:linear-gradient(transparent,#03091c 82%);color:#ffebbe}
+.actor:after{content:"";position:absolute;inset:5px;border:1px solid #ffd49066;border-radius:12px}
+.caption{inset:auto auto 5% 3%;text-shadow:0 1px 5px #000;pointer-events:none}
+.caption small{display:block;letter-spacing:.24em;margin-bottom:8px;color:#c1def6}
+#error{padding:10%;background:#10203a}
+button,select{cursor:pointer;background:#101b2c;border:1px solid #34465d;border-radius:6px;color:inherit;padding:.65em 1em;font:inherit}
+nav{margin:18px 0}nav button{flex:1;padding:1em .3em;letter-spacing:.1em}
+button.active,button:hover,#play{color:#ffda91;background:#302822;border-color:#c59955}
+section{flex-wrap:wrap;justify-content:center;gap:12px 20px}
+label{gap:6px}input,select{accent-color:#e8c278;cursor:pointer;margin:0}select{padding:.35em}
+input[type=range]{width:75px}input[type=color]{border:0;background:none;width:36px}
+p{text-align:center;line-height:1.75;margin:12px 0}
+@media(max-width:850px){body{font-size:12px}nav{gap:5px}nav button{letter-spacing:0}section{gap:8px}.caption small{font-size:9px}.caption b{font-size:14px}}
+@media(orientation:landscape) and (max-height:550px){main,header{width:96vw}#frame{width:73vw;margin:auto}header{display:none}nav{margin:6px 0}}

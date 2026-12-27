@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>伊菈 · 星轨试映室</title>
+<link rel="stylesheet" href="screen.css">
+<header><h1>✧　伊菈 <span>／</span> 星轨试映室</h1><a href="../index.html">返回战场　↗</a></header>
+<main>
+<div id="frame"><div id="world"><div id="sky"></div><div id="actors"></div></div>
+<div class="caption"><small id="code"></small><b id="name"></b></div>
+<div id="error" hidden></div></div>
+<nav id="list"></nav>
+<section>
+<button id="play">↻　重播</button><button id="pause">暂停</button>
+<label><input id="loop" type="checkbox" checked> 循环</label>
+<label>速度 <select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select> ×</label>
+<label>粒子 <input id="density" type="range" min="0" max="2" step=".1" value="1"></label>
+<label>辉光 <input id="light" type="range" min=".25" max="1.5" step=".05" value="1"></label>
+<label>震动 <input id="shake" type="range" min="0" max="2" step=".1" value="1"></label>
+<label>主色 <input id="tint" type="color" value="#ffbd51"></label>
+<button id="restore">还原</button>
+</section>
+<p id="info"></p>
+</main>
+<script src="../art.js"></script>
+<script src="vendor/runtime.js"></script>
+<script src="shaders.js"></script>
+<script src="effects.js"></script>
+<script src="samples.js"></script>
+<script src="preview.js"></script>
+</html>

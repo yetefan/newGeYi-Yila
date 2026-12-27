@@ -20,22 +20,29 @@ class PanelError(ValueError):
 BOOL_KEYS = {
     'private_enabled', 'private_trigger_only', 'passive_enabled', 'active_enabled', 'active_shadow', 'mention_on_at_all',
     'route_debug', 'worldbook_enabled', 'memory_enabled', 'memory_curator_enabled',
-    'memory_private_enabled', 'memory_private_to_group',
+    'memory_private_enabled', 'memory_private_to_group', 'memory_episodes_enabled',
     'image_enabled', 'emote_enabled', 'voice_enabled', 'rest_enabled', 'rest_private_forever',
     'panel_local_enabled',
     'friend_auto_accept', 'reaction_enabled', 'passive_priority_enabled', 'active_topic_enabled',
     'galgame_enabled', 'galgame_shadow', 'galgame_owner_exempt',
-    'reply_audit_enabled', 'religion_guard_enabled',
+    'immersion_enabled', 'immersion_affection_enabled', 'story_recap_enabled', 'narrator_enabled',
+    'reply_audit_enabled', 'religion_guard_enabled', 'meta_leak_guard_enabled', 'leak_retry_enabled',
     'sleep_enabled', 'sleep_notice_once', 'sleep_owner_exempt',
     'sponsor_memory_keep',
     'memory_relevance_enabled', 'memory_temporal_anchor', 'memory_cross_group_enabled',
     'memory_impression_enabled', 'memory_diversity_enabled', 'time_awareness_enabled',
     'active_escalate_enabled', 'gate_scorer_enabled', 'group_quota_enabled',
     'collapse_short_multiline', 'strip_repeated_ellipsis', 'strip_trailing_period',
+    'poke_reply_enabled',
+    'scene_enabled',
+    'private_active_enabled', 'private_active_event_sweep', 'private_active_llm_enabled',
 }
 # 数字键 = (最小值, 最大值, 必须整数)。只开放确有热更新语义的字段。
 NUMBER_KEYS = {
     'private_session_idle_seconds': (0, 3600, True),
+    'emote_min_gap_seconds': (0, 86400, False),
+    'emote_window_replies': (1, 1000, True),
+    'emote_hourly_cap': (0, 1000, True),
     'active_topic_cooldown_seconds': (0, 1800, True),
     'fast_temperature': (0, 2, False), 'fast_max_tokens': (1, 32768, True),
     'max_recent_turns': (1, 200, True), 'max_context_chars': (100, 200000, True),
@@ -66,10 +73,24 @@ NUMBER_KEYS = {
     'rest_minutes': (0.1, 1440, False), 'voice_group_cooldown': (0, 86400, False),
     'panel_local_port': (0, 65535, True),
     'friend_auto_interval': (20, 86400, True),
+    'worldbook_max_entries': (1, 15, True), 'worldbook_story_max_entries': (1, 20, True),
     'galgame_judge_min_chars': (1, 50, True), 'galgame_cross_memory_min_stage': (0, 5, True),
-    'galgame_tag_daily_limit': (1, 5, True),
+    'galgame_tag_daily_limit': (1, 10, True),
+    'galgame_diminish_after': (0, 20, True),
+    'galgame_diminish_factor': (0, 1, False),
+    'galgame_event_bonus': (0, 20, False),
+    'galgame_repeat_window_seconds': (0, 86400, True),
     'galgame_mild_gap': (0, 3, True),
+    'immersion_affection_scale': (0, 1, False),
+    'story_recap_inject_chars': (0, 3000, True), 'story_recap_max_tokens': (200, 8000, True),
+    'memory_proposal_expire_days': (0, 365, True), 'memory_group_report_window_seconds': (0, 86400, True),
+    'narrator_daily_limit': (0, 1000, True), 'narrator_max_chars': (60, 600, True),
+    'narrator_max_tokens': (200, 8000, True), 'narrator_lore_entries': (0, 30, True),
+    'narrator_recent_turns': (0, 30, True), 'narrator_summary_chars': (200, 2000, True),
     'voice_poke_rate': (0, 1, False), 'voice_speed': (0.5, 2, False), 'voice_timeout': (1, 120, False),
+    'backup_hours': (0, 8760, True), 'backup_keep': (0, 10000, True),
+    'backup_limit_mb': (0, 10000000, True),
+    'daily_report_catchup_days': (1, 30, True),
     'image_max_per_turn': (1, 10, True), 'image_max_bytes': (1024, 12582912, True),
     'image_total_max_bytes': (1024, 33554432, True), 'image_download_timeout': (1, 60, False),
     'image_download_max_bytes': (1024, 33554432, True), 'image_download_max_redirects': (0, 5, True),
@@ -81,25 +102,59 @@ NUMBER_KEYS = {
     'private_daily_quota_sponsor_tier1': (0, 100000, True),
     'private_daily_quota_sponsor_tier2': (0, 100000, True),
     'sponsor_fact_floor': (0, 100, True),
+    # 工作记忆·状态纸条（2026-11-10）
+    'memory_summary_keep': (10, 5000, True),
+    'memory_buffer_retention_seconds': (0, 86400, True),
+    'scene_update_messages': (1, 500, True), 'scene_idle_seconds': (0, 86400, True),
+    'scene_min_interval_seconds': (0, 86400, True), 'scene_input_messages': (4, 500, True),
+    'scene_idle_min_messages': (1, 100, True),
+    'scene_max_chars': (100, 5000, True), 'scene_ttl_seconds': (0, 604800, True),
+    'scene_tick_seconds': (15, 3600, True), 'scene_max_tokens': (50, 4000, True),
+    'private_companion_debounce_seconds': (0, 30, False),
+    'private_companion_invite_delay_seconds': (0, 30, False),
+    'private_companion_max_wait_seconds': (0, 60, False),
+    # 私聊主动搭话
+    'private_active_min_silence_hours': (0.5, 72.0, False),
+    'private_active_daily_limit': (0, 10, True),
+    'private_active_quiet_start': (0, 23, True),
+    'private_active_quiet_end': (0, 23, True),
+    'private_active_tick_seconds': (10, 3600, True),
+    'private_active_llm_max_chars': (30, 300, True),
+    'private_active_llm_max_tokens': (100, 8000, True),
+    'private_active_min_stage': (1, 5, True),
+    'private_active_interval_hours_stage4': (1, 720, False),
+    'private_active_interval_hours_stage5': (1, 720, False),
+    'private_active_event_min_target_stage': (1, 5, True),
+    'private_active_event_delay_minutes': (0, 1440, False),
+    'private_active_event_retry_hours': (1, 720, False),
+    'private_active_event_max_attempts': (1, 10, True),
+    'scene_retry_seconds': (0, 86400, True),
+}
+ENUM_KEYS = {
+    'private_companion_mode': ('warm', 'natural', 'focused'),
 }
 STRING_KEYS = {'assistant_name': 80, 'active_quiet_hours': 11, 'reply_audit_fallback': 2000,
                'galgame_judge_model': 120, 'affection_provider': 80,
                'sponsor_thanks_text': 200,
                'llbot_webui_url': 200, 'llbot_webui_token': 200,
                'reaction_http_url': 200, 'reaction_access_token': 200,
-               'sleep_window': 11, 'sleep_notice_text': 120}
+               'sleep_window': 11, 'sleep_notice_text': 120, 'scene_provider': 80, 'narrator_provider': 80,
+               'immersion_clause': 20000}
 LIST_KEYS = {'triggers': (50, 80), 'owner_ids': (50, 40), 'ignore_sender_ids': (200, 40),
              'incomplete_tails': (100, 80), 'galgame_exempt_ids': (50, 40),
              'sponsor_ids': (500, 40), 'sponsor_tier1_ids': (500, 40),
              'sponsor_tier2_ids': (500, 40), 'beta_ids': (200, 40),
              'private_trigger_extra': (50, 40),
-             'reaction_emoji_ids': (20, 16)}
+             'reaction_emoji_ids': (20, 16), 'background_provider_order': (100, 80),
+              }
 # 难度数组：长度必须是 6（对应阶段 0~5），每项 (最小值, 最大值)；阈值还要求单调不减
 GALGAME_ARRAYS = {'galgame_thresholds': (0, 300), 'galgame_min_days': (0, 365),
                   'galgame_daily_cap': (0, 100)}
-EDITABLE_KEYS = sorted((BOOL_KEYS | set(NUMBER_KEYS) | set(STRING_KEYS) | set(LIST_KEYS)
-                        | set(GALGAME_ARRAYS) | {'gate_weights', 'active_tier_probability'}) & set(plugin_config.DEFAULT_CONFIG))
-SECRET_FIELDS = ['api_key', 'voice_auth_token', 'voice_onebot_access_token', 'extra_headers',
+EDITABLE_KEYS = sorted((BOOL_KEYS | set(NUMBER_KEYS) | set(ENUM_KEYS) | set(STRING_KEYS) | set(LIST_KEYS)
+                        | set(GALGAME_ARRAYS) | {'gate_weights', 'active_tier_probability', 'private_active_profile',
+                                                'relationship_event_texts', 'galgame_event_stages', 'relationship_stage_up_cues',
+                                                'background_provider_order'}) & set(plugin_config.DEFAULT_CONFIG))
+SECRET_FIELDS = ['image_nai_api_key', 'image_prompt_ds_key', 'api_key', 'voice_auth_token', 'voice_onebot_access_token', 'extra_headers',
                  'llbot_webui_token', 'reaction_access_token',
                  'providers[].api_key', 'providers[].extra_headers']
 _SECRET_NAME = re.compile(r'(?:api[_-]?key|access[_-]?token|auth|password|secret|credential|authorization)', re.I)
@@ -202,6 +257,9 @@ def validate_patch(patch: dict, current: dict) -> dict:
                 raise PanelError('%s 必须是布尔值' % key)
         elif key in NUMBER_KEYS:
             number(value, key, *NUMBER_KEYS[key])
+        elif key in ENUM_KEYS:
+            if not isinstance(value, str) or value not in ENUM_KEYS[key]:
+                raise PanelError('%s 必须是 %s 之一' % (key, ' / '.join(ENUM_KEYS[key])))
         elif key in STRING_KEYS:
             text_value(value, key, STRING_KEYS[key])
             if key in ('active_quiet_hours', 'sleep_window') and value and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d', value):
@@ -222,6 +280,31 @@ def validate_patch(patch: dict, current: dict) -> dict:
                 number(item, key, low, high)
             if key == 'galgame_thresholds' and any(b < a for a, b in zip(value, value[1:])):
                 raise PanelError('galgame_thresholds 必须单调不减')
+        elif key == 'relationship_stage_up_cues':
+            if not isinstance(value, list) or (value and len(value) != 6):
+                raise PanelError('升段提示需要六个阶段的文本数组，或空数组以使用默认')
+            for index, item in enumerate(value):
+                text_value(item, key, 4000, empty=(index == 0))
+        elif key in ('relationship_event_texts', 'galgame_event_stages'):
+            import json
+            if not isinstance(value, dict) or len(json.dumps(value, ensure_ascii=False, allow_nan=False)) > 60000:
+                raise PanelError('%s 必须是长度不超过 60000 字的 JSON 对象' % key)
+            if key == 'galgame_event_stages' and (set(value) - {'0', '1', '2', '3', '4', '5'}
+                    or any(not isinstance(event, str) or len(event) > 80 for event in value.values())):
+                raise PanelError('升段事件映射需要 0–5 阶段编号与事件名称')
+        elif key == 'private_active_profile':
+            import json
+            if not isinstance(value, dict) or len(json.dumps(value, ensure_ascii=False, allow_nan=False)) > 60000:
+                raise PanelError('主动私聊资料必须是长度不超过 60000 字的 JSON 对象')
+            if set(value) - {'seeds', 'templates', 'generic_templates', 'stage_tone', 'styles',
+                             'action_hints', 'world_rule', 'forbidden_topics', 'forbidden_world_words'}:
+                raise PanelError('主动私聊资料含未知字段')
+            for field in ('seeds', 'styles', 'action_hints', 'forbidden_topics', 'forbidden_world_words'):
+                if field in value and not isinstance(value[field], list):
+                    raise PanelError('主动私聊资料 %s 必须是数组' % field)
+            for field in ('templates', 'generic_templates', 'stage_tone'):
+                if field in value and not isinstance(value[field], dict):
+                    raise PanelError('主动私聊资料 %s 必须是对象' % field)
         elif key == 'gate_weights':
             if not isinstance(value, dict) or set(value) - set(DEFAULT_WEIGHTS):
                 raise PanelError('gate_weights 字段无效')
@@ -232,7 +315,7 @@ def validate_patch(patch: dict, current: dict) -> dict:
                 raise PanelError('active_tier_probability 字段无效')
             for name, probability in value.items():
                 number(probability, name, 0, 1)
-        if isinstance(value, dict) and isinstance(candidate.get(key), dict):
+        if isinstance(value, dict) and isinstance(candidate.get(key), dict) and key in ('gate_weights', 'active_tier_probability'):
             candidate[key].update(copy.deepcopy(value))
         else:
             candidate[key] = copy.deepcopy(value)

@@ -8,13 +8,11 @@
 - 不与联网、搜索、RAG 耦合。
 
 条目字段：
-- keywords：强关键词数组，保持原有匹配语义，不自动降级“学校/朋友/科技”等词。
-- weak_keywords：可选弱关键词。需命中通用/配置锚点或至少两个不同弱词才放行。
-- excludes：可选碰撞短语，先逐条遮罩再匹配（“上海”不应触发“海”）。
-- links：可选一跳关联 id；只补剩余名额，不能越过阶段/范围或挤掉直接命中。
-- priority：可选有限浮点分数微调；缺省0。
-- 顶层 retrieval.persona_anchors：可选弱词锚点列表，按作品配置，不内置任何角色姓名。
-- lookup(max_total_chars=...)：可选本轮正文总字符硬预算；未传保持旧行为。
+- keywords：显式强关键词，不自动降级学校/朋友/科技等词。
+- weak_keywords：显式弱词，需命中通用/配置锚点或至少两个不同弱词。
+- excludes：匹配、BM25与关联展开共用的排除短语。
+- links / priority：关联条目与排序微调，仍须通过阶段和场景权限。
+- 顶层 retrieval.persona_anchors：按角色配置的锚点，不内置其他角色姓名。
 - content：注入的正文，可多行（prompt_builder 会给续行加缩进）。
 - enabled：false 的条目直接忽略。
 - max_chars：可选，本条目的字数上限；不填用调用方的默认值。
@@ -26,19 +24,7 @@
 - scope：private / group / both（默认）。私人设定只在私聊注入。
 - topic：true 表示这是一条"主动谈资"（今天发生的小事），不参与检索，
   由 RelationshipService 每天抽一条放进私聊 prompt。
-- id：可选，条目的稳定标识（谈资去重用）；不填则用内容哈希。
-
-关于 always（2026-09 新增）：
-纯关键词检索有个绕不过去的短板——**没命中时模型不是"不知道细节"，
-而是"完全不知道有这么回事"**，于是顺着印象编。常驻一小段压缩过的人物档案，
-模型至少知道边界在哪，细节不够时会说"这个说来话长"而不是瞎编。
-所以 always 条目要写得**短而全**（人物关系一句话一个），不是把详细设定搬过来。
-
-关于排序（2026-09 改）：
-以前是「按文件顺序取前 N 个命中的条目」——命中 4 条时丢掉的那条是随机的。
-现在按 BM25 打分排序，命中关键词的额外加权。BM25 是**词面**匹配（中文按字符
-二元组切），它解决的是排序和部分重合，**不解决语义**：「讲讲你以前的事」
-这种没有任何字面重合的问法，BM25 一样捞不回来，那种要靠把说法补进 keywords。
+- id：可选，条目的稳定标识（谈资去重与关联索引）；不填则用内容哈希。
 """
 
 from __future__ import annotations
@@ -54,28 +40,121 @@ from typing import Any
 # 单条世界书内容的默认字数上限。详细设定（外观、常服、世界观）需要更大空间，
 # 但也不能无限——命中的条目是直接进 prompt 的，上限就是最坏情况下的 token 开销。
 DEFAULT_MAX_CHARS_PER_ENTRY = 800
+DEFAULT_MAX_ENTRIES = 3
+STORY_MAX_ENTRIES = 6
+DEFAULT_MAX_TOTAL_CHARS = 2400
+STORY_MAX_TOTAL_CHARS = 4200
+
+# 剧情探索模式持久化前缀（存在 SQLite settings 表中，按用户 QQ 号与私聊会话双重记录）
+STORY_MODE_USER_PREFIX = 'story_mode_user:'
+STORY_MODE_SESSION_PREFIX = 'story_mode:'
 
 # BM25 参数。中文条目长度差异很大（一条 100 字、一条 700 字），
 # b 取小一点，减少对长条目的惩罚——长条目通常信息更多，不该被压。
 BM25_K1 = 1.2
 BM25_B = 0.5
-# 命中 keywords 的额外加成。给得很大是**故意的**：关键词是人工维护的强信号，
-# 必须稳压纯统计相似度。实测「狛枝是个什么样的人」里，日向条目靠「什么/样的」
-# 这种虚词能刷到 9.35 分，比真正命中的狛枝条目还高——不加成就本末倒置了。
+
+# 命中强关键词的基准加成。
 KEYWORD_BONUS = 12.0
-# 纯 BM25（没命中关键词）时的额外闸门。只用绝对分数阈值不好使：
-# 实测误命中在 2.6~3.9、真问题在 8.3，中间没有干净的切点，调高会把正例一起杀掉。
-# 改用**覆盖率**——查询里的词有多大比例真的在条目里出现过：
-#   「你是不是AI」  → 你是/是不/不是/是ai 四个全中，覆盖率 1.00 ✓
-#   「这个样子不太好吧」→ 只中「这个/不太」，覆盖率 0.29 ✗
-#   「狛枝是个什么样的人」→ 日向条目只中「什么/样的」，覆盖率 0.25 ✗
-# 这个判据和条目长短、和查询长短都无关，比分数稳得多。
+# 命中弱/泛化关键词（通过语境校验后）的基准加成。
+WEAK_KEYWORD_BONUS = 10.0
+# 追问时前文命中关键词的继承加成（按距离衰减）。
+CONTEXT_KEYWORD_BONUS = 8.0
+# 前文 BM25 相对当前句的权重（当前句 : 前文 ≈ 3 : 1）。
+CONTEXT_BM25_WEIGHT = 0.35
+# 关联条目（links）联动加成。
+LINK_BONUS = 5.0
+STORY_LINK_BONUS = 7.0
+
+# 纯 BM25（没命中关键词）时的额外闸门。
 MIN_COVERAGE = 0.6
 MIN_MATCHED_TERMS = 2
+STORY_MIN_COVERAGE = 0.36
+STORY_RARE_IDF = 2.1
 
 _CJK_RUN = re.compile(r'[\u4e00-\u9fff]+')
 _ASCII_WORD = re.compile(r'[a-z0-9]+')
 
+# 口语虚词二元组：计算纯 BM25 覆盖率时剔除，避免“你们那边的猎人公会是怎么来的”
+# 被虚词二元组（你们/那边/边的/是怎/怎么/么来/来的）按最大 IDF 撑大分母而误杀。
+_STOP_BIGRAMS = frozenset({
+    '什么', '怎么', '可以', '没有', '不是', '就是', '我们', '你们', '他们', '她们',
+    '这个', '那个', '这些', '那些', '感觉', '觉得', '因为', '所以', '虽然', '但是',
+    '如果', '一下', '今天', '明天', '昨天', '现在', '刚才', '平时', '知道', '告诉',
+    '说说', '讲讲', '聊聊', '为什么', '为啥', '怎么会', '怎么样', '是个', '样的',
+    '的人', '那他', '那她', '那它', '后来', '然后', '详细', '到底', '真的', '还有',
+    '能不能', '是不是', '有没有', '好不好', '行不行',
+})
+
+# 单字/短词在现代日常词汇中的常见碰撞词：匹配短关键词前先从文本中遮罩，
+# 防止“怪累”命中“怪”、“上海”命中“海”、“崇拜”命中“崇”、“没电/充电”命中“电”。
+_DEFAULT_COLLISIONS = (
+    # “怪”碰撞
+    '奇怪', '怪不得', '难怪', '怪累', '怪我', '怪你', '怪他', '怪她', '怪事', '怪异',
+    '怪怪', '怪好', '怪可', '怪有', '太怪', '真怪', '好怪', '古怪', '大惊小怪',
+    # “海”碰撞
+    '上海', '刘海', '脑海', '海报', '海量', '海鲜', '海口', '北海', '青海', '南海',
+    '东海', '黄海', '渤海', '四海', '海绵', '海盗', '海豚', '海鸥', '海带', '海参',
+    '海藻', '海外', '海关', '海军', '海峡', '海滩', '海岸', '海淀', '海风', '海浪',
+    '海景', '海边', '海岛', '海湾', '人山人海',
+    # “崇”碰撞
+    '崇拜', '推崇', '崇尚', '崇高', '崇敬', '尊崇', '崇明', '崇礼',
+    # “电”碰撞
+    '充电', '没电', '省电', '断电', '停电', '掉电', '来电', '回电', '电影', '电视',
+    '电话', '电梯', '电池', '电竞', '电商', '电音', '电网', '电瓶', '电扇', '电吹风',
+    '电磁', '电线', '电缆', '电表', '电费', '电车', '电动车', '手电', '闪电', '静电',
+    # “雷”碰撞
+    '避雷', '踩雷', '雷人', '雷同', '手雷', '地雷', '鱼雷', '扫雷', '雷霆', '雷迪',
+    '雷锋', '雷神', '雷军', '被雷到', '雷点',
+    # “猫”碰撞
+    '熊猫', '猫头鹰', '夜猫子', '躲猫猫', '猫腻', '招财猫', '猫眼', '猫步', '机器猫',
+    # “龙/蛇/弓”碰撞
+    '恐龙', '一条龙', '龙虾', '马卡龙', '沙龙', '龙卷风', '水龙头', '变色龙', '乌龙',
+    '尼龙', '龙门', '龙套', '龙头', '龙眼', '车水马龙', '生龙活虎', '来龙去脉',
+    '贪吃蛇', '打草惊蛇', '虎头蛇尾', '画蛇添足', '杯弓蛇影', '蛇精',
+    '惊弓之鸟', '左右开弓', '弹弓',
+    # 现代技术/日常短语碰撞（防“粒子特效/做苦力/学生协会/世界观三观/公会战”误触发）
+    '粒子特效', '基本粒子', '高能物理', '量子物理', '做苦力', '当苦力', '苦力活', '卖苦力',
+    '消费者协会', '学生会', '校友会', '志愿者协会', '足球协会', '篮球协会', '行业协会',
+    '人生观', '价值观', '三观', '世界纪录', '世界杯', '世界大战', '新世界', '大世界',
+    '公会战', '游戏公会', '行会战', '刷副本', '打副本', '下副本',
+)
+
+# Only generic addressing is built in; entity names belong to worldbook metadata.
+_PERSONA_ANCHORS = ('你', '你们那', '你那边', '你的世界')
+
+# 群友自述或现代/第三方话题干扰词：当句子里没有 _PERSONA_ANCHORS，却出现这些词时，
+# 说明群友在聊自己或现代事物（如“我今天吃了个汉堡”“这款游戏的技能树”“今天学习高数”），拦截弱关键词。
+_SELF_OR_MODERN_DISTRACTORS = (
+    '我', '俺', '咱', '我家', '我的', '咱们', '老子', '本人',
+    '他', '她', '它', '他们', '她们', '它们',
+    '游戏', '这款', '这个游戏', '打游戏', '玩游戏', '手游', '端游', '卡池', '抽卡', '公会战', '副本',
+    '高数', '数学', '英语', '物理', '化学', '政治', '历史课', '专业课', '早八',
+    '考研', '高考', '期末', '期中', '挂科', '学分', '论文', '答辩', '作业', '试卷',
+    '上班', '加班', '打工', '公司', '老板', '领导', '同事', '室友', '客户', '工资',
+    '今天穿', '这件t恤', 't恤', '卫衣', '牛仔裤', '外套', '外卖', '汉堡', '火锅', '奶茶',
+    '刚才', '上海', '北京', '广州', '深圳', '杭州', '成都', '武汉', '南京', '重庆',
+    '电影', '番剧', '动漫', '小说里', '电视剧',
+)
+
+# 追问/指代延续信号：当前句很短且包含这些词时，允许继承最近对话命中的世界书条目。
+_FOLLOWUP_CUES = (
+    '后来', '然后', '接着', '之后', '再后来', '为什么', '为啥', '怎么会', '怎么了',
+    '咋了', '详细', '展开', '具体', '说说', '讲讲', '继续', '还有呢', '还有吗',
+    '那他', '那她', '那它', '他呢', '她呢', '它呢', '他是', '她是', '它是',
+    '他现在', '她现在', '他平时', '她平时', '在哪', '叫什么', '多大', '几岁',
+    '厉害吗', '强吗', '怕不怕', '危险吗', '多不多', '常见吗',
+    '真的吗', '当真', '什么样', '长什么', '是谁', '怎么认识', '怎么相认', '怎么治',
+    '那你们', '那那边', '那里面', '有什么区别', '怎么区分', '哪种', '哪几个', '有哪些',
+)
+
+# 跨话题桥接信号：即使当前句出现了新的强关键词，只要带这些比较/指代词，仍保留上一轮主话题做对比。
+_BRIDGE_CUES = (
+    '他', '她', '它', '这位', '那位',
+    '那他', '那她', '那它', '他呢', '她呢', '它呢', '和它', '跟它', '和他', '跟她',
+    '与它', '比起来', '相比', '有什么区别', '怎么区分', '什么关系', '有什么关系',
+    '那后来', '那然后', '那之后', '还有呢', '还有吗',
+)
 
 def _positive_int(value: Any) -> int:
     """把配置里的 max_chars 解析成正整数；非法/缺省一律返回 0（表示用默认值）。"""
@@ -94,24 +173,8 @@ def _float_or_zero(value: Any) -> float:
     return parsed if math.isfinite(parsed) else 0.0
 
 
-def _string_list(raw: Any, lower: bool = True) -> list[str]:
-    if not isinstance(raw, list):
-        return []
-    out = []
-    for item in raw:
-        if not isinstance(item, str):
-            continue
-        item = item.strip()
-        if lower:
-            item = item.lower()
-        if item and item not in out:
-            out.append(item)
-    return out
-
-
 def _masked(text: str, excludes: list[str]) -> str:
     text = str(text or '').lower()
-    # Longest first; use whitespace rather than joining unrelated word fragments.
     for phrase in sorted(excludes, key=len, reverse=True):
         text = text.replace(phrase, ' ' * len(phrase))
     return text
@@ -142,18 +205,114 @@ def _stage_or_none(value: Any) -> int | None:
     return max(0, min(5, parsed))
 
 
+def _clean_str_list(raw: Any, lower: bool = True) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        s = str(item or '').strip()
+        if s:
+            out.append(s.lower() if lower else s)
+    return out
+
+
+def is_story_mode(store: Any, session_key: str = '', user_id: str = '') -> bool:
+    """检查**这个会话**是否开启了「剧情模式」。
+
+    2026-11-17 审查：旧实现先读 `story_mode_user:<QQ>`，导致一个人在私聊开的剧情，
+    会让他在这之后说过的每个群（以及他自己未来的私聊）都变成剧情空间——跨会话串线。
+    现在只要给了 session_key 就**只认该会话自己的键**，绝不回退读用户级键；
+    user_id 参数仅为兼容旧调用保留，仅在没有 session_key 时才作为兜底。
+    """
+    if store is None:
+        return False
+    skey = str(session_key or '').strip()
+    if skey:
+        try:
+            val = str(store.get_setting(STORY_MODE_SESSION_PREFIX + skey) or '').strip()
+            return val in ('1', 'on', 'true', 'True')
+        except Exception:  # noqa: BLE001
+            return False
+    uid = str(user_id or '').strip()
+    if uid:
+        try:
+            val = str(store.get_setting(STORY_MODE_USER_PREFIX + uid) or '').strip()
+            if val in ('1', 'on', 'true', 'True'):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+def set_story_mode(store: Any, session_key: str = '', user_id: str = '',
+                   enabled: bool | None = None) -> None:
+    """开启/关闭/重置**某个会话**的「剧情模式」。
+
+    私聊与群聊一律写会话级键 `story_mode:<session_key>`：群里的篇章是大家共用的，
+    开关也必须按群隔离，不能再按人全局生效。
+    `enabled is None` 表示显式清理：清空会话级键，并顺带清掉遗留的用户级键。
+    """
+    if store is None:
+        return
+    flag = '' if enabled is None else ('1' if enabled else '')
+    skey = str(session_key or '').strip()
+    if skey:
+        try:
+            store.set_setting(STORY_MODE_SESSION_PREFIX + skey, flag)
+        except Exception:  # noqa: BLE001
+            pass
+    uid = str(user_id or '').strip()
+    if enabled is None and uid:
+        try:
+            store.set_setting(STORY_MODE_USER_PREFIX + uid, '')
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def list_story_mode_users(store: Any) -> list[str]:
+    """列出遗留的用户级开关（`story_mode_user:<QQ>`，仅供重置时清理）。"""
+    if store is None or not hasattr(store, 'settings_with_prefix'):
+        return []
+    users: list[str] = []
+    try:
+        for key, value in store.settings_with_prefix(STORY_MODE_USER_PREFIX):
+            uid = key[len(STORY_MODE_USER_PREFIX):].strip()
+            if uid and str(value or '').strip() in ('1', 'on', 'true', 'True'):
+                users.append(uid)
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted(set(users))
+
+
+def list_story_mode_sessions(store: Any) -> list[str]:
+    """列出当前开启了「剧情模式」的会话（`story_mode:<session_key>` 为真值）。"""
+    if store is None or not hasattr(store, 'settings_with_prefix'):
+        return []
+    sessions: list[str] = []
+    try:
+        for key, value in store.settings_with_prefix(STORY_MODE_SESSION_PREFIX):
+            skey = key[len(STORY_MODE_SESSION_PREFIX):].strip()
+            if skey and str(value or '').strip() in ('1', 'on', 'true', 'True'):
+                sessions.append(skey)
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted(set(sessions))
+
+
 class _Entry:
-    __slots__ = ('keywords', 'content', 'max_chars', 'always', 'term_freq', 'length',
-                 'id', 'min_stage', 'max_stage', 'scope', 'topic',
-                 'weak_keywords', 'excludes', 'links', 'priority')
+    __slots__ = (
+        'keywords', 'weak_keywords', 'excludes', 'links', 'priority',
+        'content', 'max_chars', 'always', 'term_freq', 'length',
+        'id', 'min_stage', 'max_stage', 'scope', 'topic',
+    )
 
     def __init__(self, keywords, content, max_chars, always,
                  entry_id='', min_stage=None, max_stage=None, scope='both', topic=False,
-                  weak_keywords=None, excludes=None, links=None, priority=0.0):
-        self.keywords = keywords
-        self.weak_keywords = list(weak_keywords or ())
-        self.excludes = list(excludes or ())
-        self.links = list(links or ())
+                 weak_keywords=None, excludes=None, links=None, priority=0.0):
+        self.keywords = list(keywords or [])
+        self.weak_keywords = list(weak_keywords or [])
+        self.excludes = list(excludes or [])
+        self.links = list(links or [])
         self.priority = _float_or_zero(priority)
         self.content = content
         self.max_chars = max_chars
@@ -163,8 +322,9 @@ class _Entry:
         self.max_stage = max_stage
         self.scope = scope if scope in ('private', 'group') else 'both'
         self.topic = bool(topic)
-        # 文档 = 关键词 + 正文。关键词也算进词频，但命中另有显式加成。
-        tokens = tokenize(' '.join(keywords + self.weak_keywords) + ' ' + content)
+        # 文档 = 强/弱关键词 + 正文。关键词也算进词频，但命中另有显式加成。
+        all_kws = ' '.join(self.keywords + self.weak_keywords)
+        tokens = tokenize(all_kws + ' ' + content)
         freq: dict[str, int] = {}
         for token in tokens:
             freq[token] = freq.get(token, 0) + 1
@@ -180,6 +340,7 @@ class WorldbookService:
         self._lock = threading.Lock()
         self.entries: list[dict] = []
         self._docs: list[_Entry] = []
+        self._by_id: dict[str, _Entry] = {}
         self._idf: dict[str, float] = {}
         self._avg_len = 1.0
         self._default_idf = 1.0
@@ -209,21 +370,21 @@ class WorldbookService:
                 if isinstance(raw, dict):
                     retrieval = raw.get('retrieval')
                     if isinstance(retrieval, dict) and 'persona_anchors' in retrieval:
-                        anchors = tuple(_string_list(retrieval['persona_anchors']))
+                        anchors = tuple(_clean_str_list(retrieval['persona_anchors']))
                     raw = raw.get('entries') or []
                 if isinstance(raw, list):
                     for item in raw:
                         if not isinstance(item, dict) or not item.get('enabled', True):
                             continue
-                        keywords = item.get('keywords') or []
-                        weak_keywords = _string_list(item.get('weak_keywords'))
+                        clean_keywords = _clean_str_list(item.get('keywords'), lower=True)
+                        clean_weak = _clean_str_list(item.get('weak_keywords'), lower=True)
+                        clean_excludes = _clean_str_list(item.get('excludes'), lower=True)
+                        clean_links = _clean_str_list(item.get('links'), lower=False)
+                        priority = _float_or_zero(item.get('priority'))
                         content = str(item.get('content', '')).strip()
                         always = bool(item.get('always'))
-                        # 常驻条目允许没有 keywords
-                        if (keywords or weak_keywords or always or item.get('topic')) and content:
-                            clean_keywords = [
-                                str(k).strip().lower() for k in keywords if str(k).strip()
-                            ]
+                        # 常驻或谈资条目允许没有 keywords
+                        if (clean_keywords or clean_weak or always or item.get('topic')) and content:
                             entry = _Entry(
                                 clean_keywords, content,
                                 _positive_int(item.get('max_chars')), always,
@@ -232,13 +393,13 @@ class WorldbookService:
                                 max_stage=_stage_or_none(item.get('max_stage')),
                                 scope=str(item.get('scope') or 'both').strip().lower(),
                                 topic=bool(item.get('topic')),
-                                weak_keywords=weak_keywords,
-                                excludes=_string_list(item.get('excludes')),
-                                links=_string_list(item.get('links'), lower=False),
-                                priority=item.get('priority', 0),
+                                weak_keywords=clean_weak,
+                                excludes=clean_excludes,
+                                links=clean_links,
+                                priority=priority,
                             )
                             entries.append(entry)
-                            raw_entries.append({
+                            raw_item = {
                                 'id': entry.id,
                                 'keywords': clean_keywords,
                                 'content': content,
@@ -248,18 +409,25 @@ class WorldbookService:
                                 'max_stage': entry.max_stage,
                                 'scope': entry.scope,
                                 'topic': entry.topic,
-                                'weak_keywords': list(entry.weak_keywords),
-                                'excludes': list(entry.excludes),
-                                'links': list(entry.links),
-                                'priority': entry.priority,
-                            })
+                            }
+                            if clean_weak:
+                                raw_item['weak_keywords'] = clean_weak
+                            if clean_excludes:
+                                raw_item['excludes'] = clean_excludes
+                            if clean_links:
+                                raw_item['links'] = clean_links
+                            if priority:
+                                raw_item['priority'] = priority
+                            raw_entries.append(raw_item)
         except (OSError, UnicodeError, json.JSONDecodeError):
             entries, raw_entries = [], []
 
         idf, avg_len, default_idf = self._build_idf(entries)
+        by_id = {e.id: e for e in entries}
         with self._lock:
             self.entries = raw_entries
             self._docs = entries
+            self._by_id = by_id
             self._idf = idf
             self._avg_len = avg_len
             self._default_idf = default_idf
@@ -279,14 +447,12 @@ class WorldbookService:
             for token, count in doc_freq.items()
         }
         avg_len = sum(entry.length for entry in entries) / total
-        # 「在任何条目里都没出现过」的词的 idf —— 覆盖率分母必须用它来算。
-        # 踩过的坑：一开始对未知词取 0，结果「这个样子不太好吧」里
-        # 5 个没命中的词贡献了 0 分母，覆盖率被算成 1.0，虚词巧合照样放行。
-        # 没出现过的词信息量最大，就该按最大 idf 计入分母。
         default_idf = math.log(1.0 + (total + 0.5) / 0.5)
         return idf, max(1.0, avg_len), default_idf
 
     def _bm25(self, query_tokens: list[str], entry: _Entry) -> float:
+        if not query_tokens:
+            return 0.0
         score = 0.0
         norm = BM25_K1 * (1.0 - BM25_B + BM25_B * entry.length / self._avg_len)
         for token in set(query_tokens):
@@ -300,18 +466,168 @@ class WorldbookService:
     def _coverage(self, query_tokens: list[str], entry: _Entry) -> tuple[int, float]:
         """查询词有多大比例真的在条目里出现过：返回 (命中词数, 覆盖率)。
 
-        覆盖率按 idf 加权——命中一个很稀有的词比命中一个到处都是的词更有意义；
-        没出现过的词按 default_idf 计入分母（见 _build_idf 里的说明）。
+        剔除口语虚词二元组（_STOP_BIGRAMS），防止自然问句中的虚词把分母撑大；
+        若全句都是虚词则回退到原集合。
         """
         unique = set(query_tokens)
         if not unique:
             return 0, 0.0
+        core = {t for t in unique if t not in _STOP_BIGRAMS}
+        if len(core) >= MIN_MATCHED_TERMS:
+            unique = core
         total = sum(self._idf.get(token, self._default_idf) for token in unique)
+        if total <= 0:
+            return 0, 0.0
         matched = [token for token in unique if token in entry.term_freq]
         if not matched:
             return 0, 0.0
         hit_mass = sum(self._idf.get(token, self._default_idf) for token in matched)
         return len(matched), hit_mass / total
+
+    def _allow_ambient(self, text: str, entry: _Entry | None = None,
+                       allow_pronoun_followup: bool = False) -> bool:
+        """Weak terms are opt-in; no original-character NPC or gender heuristics."""
+        lowered = _masked(text, entry.excludes if entry else [])
+        if any(anchor in lowered for anchor in self._persona_anchors):
+            return True
+        if entry is not None:
+            weak_hits = {kw for kw in entry.weak_keywords if kw and kw in lowered}
+            if len(weak_hits) >= 2:
+                return True
+        if allow_pronoun_followup:
+            distractors = [d for d in _SELF_OR_MODERN_DISTRACTORS
+                           if d not in ('他', '她', '它', '他们', '她们', '它们')]
+            return not any(d in lowered for d in distractors)
+        return False
+
+    @classmethod
+    def _is_continuation_query(cls, current: str, has_strong_direct: bool,
+                               story_mode: bool = False) -> bool:
+        """判断整句是否需要向多轮前文寻求话题继承。
+
+        防止在剧情模式或普通对话中，用户已经明确切换到新话题（命中了强关键词且无桥接词），
+        却仍把前几轮聊过的旧设定硬塞进当前轮。
+        """
+        text = str(current or '').strip().lower()
+        if not text:
+            return False
+        has_bridge = any(cue in text for cue in _BRIDGE_CUES)
+        has_cue = any(cue in text for cue in _FOLLOWUP_CUES)
+        has_anaphora = any(
+            p in text for p in ('他', '她', '它', '那', '这', '后来', '然后', '为什么', '为啥', '还有')
+        )
+        if not has_anaphora and not any(a in text for a in _PERSONA_ANCHORS):
+            if any(d in text for d in _SELF_OR_MODERN_DISTRACTORS):
+                return False
+        if has_strong_direct:
+            # 当前句已有明确的新话题强关键词：只有同时带跨话题桥接/承接信号（如“那猎人和它有什么区别”）才继承前文
+            return has_bridge or text.startswith(('那', '所以', '而且', '不过', '那如果', '如果'))
+        if has_bridge or has_cue:
+            return True
+        if len(text) <= 24 and text.endswith(('？', '?', '呢', '吗', '呀', '嘛', '吧')):
+            return True
+        if story_mode and len(text) <= 28:
+            return True
+        return False
+
+    def _collect_recent_anchors(self, recent_lines: list[str], visible_docs: list[_Entry],
+                                by_id: dict[str, _Entry], stage: int | None,
+                                scope: str) -> dict[str, tuple[int, list[str]]]:
+        """沿最近消息从近到远聚焦最近一个话题锚点簇，阻断更早轮次的过期话题串味。
+
+        返回 {entry_id: (dist, matched_keywords)}。一旦在距离 dist 发现了明确话题锚点，
+        只额外吸收与之相邻（dist + 1）或存在图谱连接（links）的前文条目，不再无差别翻旧账。
+        """
+        per_turn: list[tuple[int, dict[str, list[str]]]] = []
+        for dist, r_line in enumerate(reversed(recent_lines)):
+            turn_hits: dict[str, list[str]] = {}
+            for entry in visible_docs:
+                r_strong, r_weak = self._match_keywords(r_line, entry)
+                r_ambient_ok = self._allow_ambient(r_line, entry) if r_weak else False
+                r_eff_weak = r_weak if (r_strong or r_ambient_ok) else []
+                if r_strong or r_eff_weak:
+                    turn_hits[entry.id] = r_strong + r_eff_weak
+            if turn_hits:
+                per_turn.append((dist, turn_hits))
+
+        if not per_turn:
+            return {}
+
+        anchor_dist, latest_hits = per_turn[0]
+        focused: dict[str, tuple[int, list[str]]] = {
+            eid: (anchor_dist, kws) for eid, kws in latest_hits.items()
+        }
+        focus_cluster: set[str] = set(latest_hits.keys())
+        for eid in list(latest_hits.keys()):
+            ent = by_id.get(eid)
+            if ent:
+                focus_cluster.update(ent.links)
+        for cand in visible_docs:
+            if any(link_id in focus_cluster for link_id in cand.links):
+                focus_cluster.add(cand.id)
+
+        for dist, turn_hits in per_turn[1:]:
+            for eid, kws in turn_hits.items():
+                if eid in focused:
+                    continue
+                # 相邻一轮（一问一答对）或属于同一设定图谱簇的条目允许保留；跨话题旧轮次直接截断
+                if dist <= anchor_dist + 1 or eid in focus_cluster:
+                    focused[eid] = (dist, kws)
+        return focused
+
+    @staticmethod
+    def _recent_content(item: Any) -> str:
+        """Read a recent line while accepting both the legacy string form and metadata rows."""
+        if isinstance(item, dict):
+            return str(item.get('content') or '').strip()
+        return str(item or '').strip()
+
+    @staticmethod
+    def _group_recent_matches_speaker(item: Any, speaker_id: str) -> bool:
+        """Group context may only come from this speaker or a reply paired to them.
+
+        PromptBuilder marks an assistant row with the sender of the user row it answers.
+        Older callers can still pass plain strings; those retain the historic behavior.
+        """
+        if not isinstance(item, dict) or not speaker_id:
+            return True
+        role = str(item.get('role') or '')
+        if role == 'user':
+            return str(item.get('sender_id') or '') == speaker_id
+        if role == 'assistant':
+            return str(item.get('reply_to_sender_id') or '') == speaker_id
+        return False
+
+    @staticmethod
+    def _match_keywords(text: str, entry: _Entry) -> tuple[list[str], list[str]]:
+        """Retain declared strong-word semantics; mask only explicit exclusions."""
+        lowered = _masked(text, entry.excludes)
+        return ([kw for kw in entry.keywords if kw and kw in lowered],
+                [kw for kw in entry.weak_keywords if kw and kw in lowered])
+
+    @staticmethod
+    def _is_followup(current: str, current_tokens: list[str], entry: _Entry) -> bool:
+        """判断当前消息是否是对前文话题的追问或延续。"""
+        text = str(current or '').strip().lower()
+        if not text:
+            return False
+        # 若当前句转向了群友自己的三次元话题（含干扰词且无锚点/无指代词），不算追问
+        has_anaphora = any(p in text for p in ('他', '她', '它', '那', '这', '后来', '然后', '为什么', '为啥'))
+        if not has_anaphora and not any(a in text for a in _PERSONA_ANCHORS):
+            if any(d in text for d in _SELF_OR_MODERN_DISTRACTORS):
+                return False
+
+        # 1. 含有明确的追问/指代提示词（如“那后来呢”“她平时喜欢干嘛”“为什么会这样”）
+        if len(text) <= 36 and any(cue in text for cue in _FOLLOWUP_CUES):
+            return True
+        if len(text) <= 20 and text.endswith(('？', '?', '呢', '吗', '呀')):
+            return True
+
+        # 2. 当前句与条目正文存在非虚词的实词二元组重合
+        core_tokens = [t for t in current_tokens if t not in _STOP_BIGRAMS and len(t) >= 2]
+        if any(t in entry.term_freq for t in core_tokens):
+            return True
+        return False
 
     def always_entries(self, max_chars_per_entry: int = DEFAULT_MAX_CHARS_PER_ENTRY,
                        stage: int | None = None, scope: str = 'both') -> list[str]:
@@ -338,108 +654,337 @@ class WorldbookService:
         return [{'id': e.id, 'content': e.content} for e in docs
                 if e.topic and self._visible(e, stage, scope)]
 
-    def lookup(self, text: str, recent: list[str] | None = None,
-               max_entries: int = 3,
-               max_chars_per_entry: int = DEFAULT_MAX_CHARS_PER_ENTRY,
-               stage: int | None = None, scope: str = 'both',
-               max_total_chars: int | None = None) -> list[str]:
-        """检索正文；未填写扩展元数据时与旧版排序/选取保持一致。
+    def inspect_lookup(self, text: str, recent: list[str | dict] | None = None,
+                       max_entries: int | None = None,
+                       max_chars_per_entry: int = DEFAULT_MAX_CHARS_PER_ENTRY,
+                       stage: int | None = None, scope: str = 'both',
+                       max_total_chars: int | None = None,
+                       story_mode: bool = False, *, is_group: bool = False,
+                       current_speaker_id: str = '', mentioned_bot: bool = False,
+                       exclude_entry_ids: set[str] | None = None) -> list[dict]:
+        """带诊断信息的检索：返回命中的条目详情列表（供调试台与测试分析）。
 
-        weak_keywords/excludes/links/priority均为显式opt-in。总预算None或0沿用旧行为；
-        正整数为本轮正文（含截断省略号）硬上限，不影响always和topic独立入口。
-        一跳关联只补位，不递归扩张，不绕过可见性。
+        `recent` 接受旧版字符串列表，也接受带 role/sender_id/reply_to_sender_id/content 的消息记录。
+        群聊结构化记录按当前说话人过滤；字符串列表仍按旧行为处理。
+
+        当 `story_mode=True`（剧情探索模式）时：
+        1. 默认注入条数上限从 3 条提升至 6 条（总字数预算从 2400 提升至 4200）；
+        2. 前文回溯窗口从 5 句扩至 8 句；
+        3. 纯 BM25 覆盖率门槛放宽（0.6 → 0.36，或命中高稀有度核心设定词），便于探索式发问；
+        4. `links` 关联图谱支持二跳扩散与更高联动权重，一次拉出完整的主题设定簇。
         """
         with self._lock:
             docs = list(self._docs)
-            anchors = tuple(self._persona_anchors)
-        count = _positive_int(max_entries)
-        if not docs or not count:
-            return []
-        current = str(text or '')
-        history = list(recent or ())[-5:]
-        query_tokens = tokenize(current)
-        if history:
-            context_tokens = []
-            for line in history:
-                context_tokens.extend(tokenize(line))
-            query_tokens = query_tokens * 3 + context_tokens
-        if not query_tokens:
+            by_id = dict(self._by_id)
+        if not docs:
             return []
 
-        scored = []
-        # Exclusion must apply to every route (keyword, BM25 and links), not only keywords.
-        eligible = {}
+        if max_entries is None:
+            max_entries = STORY_MAX_ENTRIES if story_mode else DEFAULT_MAX_ENTRIES
+        if max_total_chars is None:
+            max_total_chars = STORY_MAX_TOTAL_CHARS if story_mode else DEFAULT_MAX_TOTAL_CHARS
+
+        current = str(text or '').strip()
+        current_tokens = tokenize(current)
+        recent_window = 8 if story_mode else 5
+        recent_items = [r for r in list(recent or [])
+                        if (not is_group or self._group_recent_matches_speaker(
+                            r, str(current_speaker_id or '').strip()))
+                        and self._recent_content(r)]
+        recent_items = recent_items[-recent_window:]
+        recent_lines = [self._recent_content(r) for r in recent_items]
+        if not current_tokens and not recent_lines:
+            return []
+
+        excluded_ids = {str(eid) for eid in (exclude_entry_ids or set()) if str(eid)}
+
+        visible_items: list[tuple[int, _Entry, list[str], list[str]]] = []
+        has_strong_direct = False
         for index, entry in enumerate(docs):
-            if entry.always or entry.topic or not self._visible(entry, stage, scope):
+            if entry.id in excluded_ids or entry.always or entry.topic:
                 continue
-            lowered = _masked(current, entry.excludes)
-            tokens = query_tokens
-            if entry.excludes:
-                tokens = tokenize(lowered)
-                if history:
-                    context_tokens = []
-                    for line in history:
-                        context_tokens.extend(tokenize(_masked(line, entry.excludes)))
-                    tokens = tokens * 3 + context_tokens
-                if not tokens:
+            if not self._visible(entry, stage, scope):
+                continue
+            strong_hits, weak_hits = self._match_keywords(current, entry)
+            ambient_ok = self._allow_ambient(current, entry) if weak_hits else False
+            effective_weak = weak_hits if (strong_hits or ambient_ok) else []
+            if strong_hits:
+                has_strong_direct = True
+            visible_items.append((index, entry, strong_hits, effective_weak))
+
+        group_recent_bot_reply = bool(is_group and current_speaker_id and any(
+            isinstance(item, dict)
+            and item.get('role') == 'assistant'
+            and str(item.get('reply_to_sender_id') or '') == str(current_speaker_id)
+            for item in recent_items
+        ))
+        group_entity_hit = any(
+            bool(keyword)
+            for _, _, strong_hits, _ in visible_items
+            for keyword in strong_hits
+        )
+        group_targeted = bool(
+            mentioned_bot
+            or any(anchor in current.lower() for anchor in self._persona_anchors
+                   if anchor not in ('你', '人家'))
+            or group_entity_hit
+            or (group_recent_bot_reply and self._is_continuation_query(
+                current, has_strong_direct, story_mode=story_mode))
+        )
+        group_you_without_target = bool(is_group and '你' in current and not group_targeted)
+
+        visible_docs = [entry for _, entry, _, _ in visible_items]
+        allow_context = bool(recent_lines) and self._is_continuation_query(
+            current, has_strong_direct, story_mode=story_mode
+        )
+        recent_anchors: dict[str, tuple[int, list[str]]] = {}
+        context_tokens: list[str] = []
+        if allow_context:
+            recent_anchors = self._collect_recent_anchors(
+                recent_lines, visible_docs, by_id, stage, scope
+            )
+            max_anchor_dist = max((d for d, _ in recent_anchors.values()), default=1)
+            active_lines = list(reversed(recent_lines))[:max_anchor_dist + 1]
+            for line in active_lines:
+                context_tokens.extend(tokenize(line))
+
+        # 真实短追问继承可信主话题时，继承条目先于偶然的纯 BM25 候选；
+        # 当前句命中明确实体时，仍由当前句直接命中优先。
+        prioritize_context = bool(allow_context and recent_anchors and not has_strong_direct)
+        scored_map: dict[str, dict] = {}
+        for index, entry, strong_hits, effective_weak in visible_items:
+            if group_you_without_target and not strong_hits:
+                # 群里的“你”可能指任何人，不能单独给弱词或泛词 BM25 开绿灯。
+                continue
+            direct_hit = bool(strong_hits or effective_weak)
+            masked_current = _masked(current, entry.excludes)
+            entry_tokens = tokenize(masked_current)
+            raw_weak = [kw for kw in entry.weak_keywords if kw and kw in masked_current]
+            if not strong_hits and raw_weak and not effective_weak:
+                continue
+            context_hit = False
+            matched_kws: list[str] = []
+            source = 'bm25'
+            tier = 3
+            kw_bonus = 0.0
+
+            if direct_hit:
+                matched_kws = strong_hits + effective_weak
+                base = KEYWORD_BONUS if strong_hits else WEAK_KEYWORD_BONUS
+                extra_count = min(4.5, (len(matched_kws) - 1) * 1.5)
+                max_len = max((len(k) for k in matched_kws), default=0)
+                len_bonus = min(2.0, max_len * 0.25)
+                kw_bonus = base + extra_count + len_bonus
+                source = 'keyword' if strong_hits else 'weak_keyword'
+                tier = 3
+            elif allow_context and entry.id in recent_anchors:
+                if (story_mode or self._is_followup(current, current_tokens, entry)) and self._allow_ambient(
+                    current, entry, allow_pronoun_followup=True
+                ):
+                    dist, anchor_kws = recent_anchors[entry.id]
+                    context_hit = True
+                    matched_kws = anchor_kws
+                    kw_bonus = CONTEXT_KEYWORD_BONUS * (0.85 ** dist)
+                    source = 'context_keyword'
+                    tier = 4 if prioritize_context else 2
+
+            bm25_cur = self._bm25(entry_tokens, entry)
+            bm25_ctx = (
+                self._bm25(tokenize(" ".join(_masked(line, entry.excludes) for line in recent_lines)), entry) * CONTEXT_BM25_WEIGHT
+                if (allow_context and context_tokens) else 0.0
+            )
+            score = bm25_cur + bm25_ctx + kw_bonus
+
+            if not direct_hit and not context_hit:
+                # 没命中任何关键词：必须过当前句的覆盖率闸门，挡住虚词巧合
+                matched, coverage = self._coverage(entry_tokens, entry)
+                if story_mode:
+                    core_hits = [
+                        t for t in set(current_tokens)
+                        if t in entry.term_freq and t not in _STOP_BIGRAMS
+                    ]
+                    max_idf = max((self._idf.get(t, 0.0) for t in core_hits), default=0.0)
+                    passed = (
+                        (matched >= MIN_MATCHED_TERMS and coverage >= STORY_MIN_COVERAGE)
+                        or (len(core_hits) >= 1 and coverage >= 0.42 and max_idf >= STORY_RARE_IDF)
+                    )
+                    if not passed:
+                        continue
+                else:
+                    if matched < MIN_MATCHED_TERMS or coverage < MIN_COVERAGE:
+                        continue
+                if entry.weak_keywords and not entry.keywords and not self._allow_ambient(current, entry):
                     continue
-            eligible[entry.id] = (index, entry)
-            strong_hit = any(kw in lowered for kw in entry.keywords if kw)
-            weak_hits = [kw for kw in entry.weak_keywords if kw in lowered]
-            anchored = any(anchor in lowered for anchor in anchors)
-            weak_hit = bool(weak_hits and (anchored or len(weak_hits) >= 2))
-            # Explicitly declared weak words cannot sneak through BM25 on the same query.
-            if not strong_hit and entry.weak_keywords and not weak_hit:
-                if weak_hits or not entry.keywords:
-                    continue
-            score = self._bm25(tokens, entry)
-            if strong_hit or weak_hit:
-                score += KEYWORD_BONUS
-            else:
-                matched, coverage = self._coverage(tokens, entry)
-                if matched < MIN_MATCHED_TERMS or coverage < MIN_COVERAGE:
-                    continue
+                tier = 3
+
             if score <= 0:
                 continue
-            scored.append((score + entry.priority, -index, entry))
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
 
-        # Candidates supplied only by links always follow the original directly ranked list.
-        # Never use a hidden source or target. Ignore duplicate and dangling IDs safely.
-        ranked = list(scored)
-        known = {entry.id for _, _, entry in scored}
-        linked = []
-        for _, _, parent in scored[:count]:
-            for position, linked_id in enumerate(parent.links):
-                if linked_id in known or linked_id not in eligible:
-                    continue
-                index, target = eligible[linked_id]
-                if target.excludes and any(word in current.lower() for word in target.excludes):
-                    continue
-                known.add(linked_id)
-                linked.append((target.priority, -position, -index, target))
-        linked.sort(key=lambda row: row[:3], reverse=True)
-        ranked.extend((0.0, index, entry) for _, _, index, entry in linked)
+            # 高阶段解锁的专属设定在同话题竞争时略微优先于通用表层设定
+            stage_tiebreak = (entry.min_stage or 0) * 0.25 + entry.priority
+            total_score = score + stage_tiebreak
 
-        budget = _positive_int(max_total_chars)
-        hits = []
-        used = 0
-        for _, _, entry in ranked:
-            if len(hits) >= count:
+            scored_map[entry.id] = {
+                'entry': entry,
+                'index': index,
+                'tier': tier,
+                'score': total_score,
+                'matched_keywords': matched_kws,
+                'source': source,
+                'direct_or_context': direct_hit or context_hit,
+            }
+
+        # 关联条目（links）联动：按相关性分层排序，绝不挤占当前句直接命中或追问继承条目
+        if scored_map:
+            base_link_bonus = STORY_LINK_BONUS if story_mode else LINK_BONUS
+            primary_items = sorted(
+                scored_map.values(),
+                key=lambda x: (x['tier'], x['score'], -x['index']),
+                reverse=True,
+            )[:max_entries]
+            hop1_added: list[tuple[_Entry, float]] = []
+            for item in primary_items:
+                if not item['direct_or_context']:
+                    continue
+                src_entry: _Entry = item['entry']
+                parent_boost = min(1.5, float(item['score']) * 0.05)
+                for link_pos, linked_id in enumerate(src_entry.links):
+                    target = by_id.get(linked_id)
+                    if (linked_id in excluded_ids or target is None or target.always or target.topic
+                            or any(ex in current.lower() for ex in target.excludes)):
+                        continue
+                    if not self._visible(target, stage, scope):
+                        continue
+                    if linked_id in scored_map:
+                        existing = scored_map[linked_id]
+                        existing['score'] += base_link_bonus * 0.35
+                        tag = f'link:{src_entry.id}'
+                        if existing['source'] == 'link' and tag not in existing['matched_keywords']:
+                            existing['matched_keywords'].append(tag)
+                    else:
+                        try:
+                            target_idx = docs.index(target)
+                        except ValueError:
+                            target_idx = 999
+                        ctx_affinity = (
+                            self._bm25(context_tokens, target) * 0.25
+                            if (allow_context and context_tokens) else 0.0
+                        )
+                        order_bonus = max(0.0, 0.45 - link_pos * 0.1)
+                        link_score = (
+                            base_link_bonus
+                            + self._bm25(current_tokens, target) * 1.15
+                            + ctx_affinity
+                            + parent_boost
+                            + order_bonus
+                            + (target.min_stage or 0) * 0.25
+                            + target.priority
+                        )
+                        scored_map[linked_id] = {
+                            'entry': target,
+                            'index': target_idx,
+                            'tier': 1,
+                            'score': link_score,
+                            'matched_keywords': [f'link:{src_entry.id}'],
+                            'source': 'link',
+                            'direct_or_context': False,
+                        }
+                        hop1_added.append((target, link_score))
+
+            # 剧情探索模式下支持二跳关联扩展：候选全部计算相关性后择优补位，且排在一跳之后
+            if story_mode and hop1_added:
+                hop1_sorted = sorted(hop1_added, key=lambda x: x[1], reverse=True)
+                for hop1_entry, hop1_score in hop1_sorted:
+                    hop1_boost = min(1.0, hop1_score * 0.04)
+                    for link_pos, linked_id in enumerate(hop1_entry.links):
+                        target = by_id.get(linked_id)
+                        if (linked_id in excluded_ids or target is None or target.always or target.topic
+                            or any(ex in current.lower() for ex in target.excludes)):
+                            continue
+                        if not self._visible(target, stage, scope):
+                            continue
+                        if linked_id in scored_map:
+                            existing = scored_map[linked_id]
+                            if existing['tier'] == 0:
+                                existing['score'] += base_link_bonus * 0.2
+                                tag = f'link2:{hop1_entry.id}'
+                                if tag not in existing['matched_keywords']:
+                                    existing['matched_keywords'].append(tag)
+                            continue
+                        try:
+                            target_idx = docs.index(target)
+                        except ValueError:
+                            target_idx = 999
+                        ctx_affinity = (
+                            self._bm25(context_tokens, target) * 0.2
+                            if (allow_context and context_tokens) else 0.0
+                        )
+                        order_bonus = max(0.0, 0.3 - link_pos * 0.08)
+                        link_score = (
+                            base_link_bonus * 0.65
+                            + self._bm25(current_tokens, target) * 1.15
+                            + ctx_affinity
+                            + hop1_boost
+                            + order_bonus
+                            + (target.min_stage or 0) * 0.25
+                            + target.priority
+                        )
+                        scored_map[linked_id] = {
+                            'entry': target,
+                            'index': target_idx,
+                            'tier': 0,
+                            'score': link_score,
+                            'matched_keywords': [f'link2:{hop1_entry.id}'],
+                            'source': 'link',
+                            'direct_or_context': False,
+                        }
+
+        ranked = sorted(
+            scored_map.values(),
+            key=lambda x: (x['tier'], x['score'], -x['index']),
+            reverse=True,
+        )
+
+        results: list[dict] = []
+        used_chars = 0
+        for item in ranked:
+            if len(results) >= max_entries:
                 break
+            entry: _Entry = item['entry']
             limit = entry.max_chars or max_chars_per_entry
             content = entry.content
             if limit and len(content) > limit:
                 content = content[:limit] + '…'
-            if budget:
-                remaining = budget - used
-                if remaining <= 0:
+            if max_total_chars and used_chars + len(content) > max_total_chars:
+                if results:
+                    continue
+                remaining = max(0, int(max_total_chars) - used_chars)
+                if not remaining:
                     break
-                if len(content) > remaining:
-                    # Preserve complete entries when one already fitted; only the first may trim.
-                    if hits:
-                        continue
-                    content = content[:max(0, remaining - 1)] + '…'
-            used += len(content)
-            hits.append(content)
-        return hits
+                content = content[:max(0, remaining - 1)] + '…'
+            used_chars += len(content)
+            results.append({
+                'id': entry.id,
+                'score': round(float(item['score']), 3),
+                'source': item['source'],
+                'matched_keywords': item['matched_keywords'],
+                'min_stage': entry.min_stage,
+                'max_stage': entry.max_stage,
+                'scope': entry.scope,
+                'content': content,
+            })
+        return results
+
+    def lookup(self, text: str, recent: list[str | dict] | None = None,
+               max_entries: int | None = None,
+               max_chars_per_entry: int = DEFAULT_MAX_CHARS_PER_ENTRY,
+               stage: int | None = None, scope: str = 'both',
+               max_total_chars: int | None = None,
+               story_mode: bool = False) -> list[str]:
+        """返回和消息相关的世界书内容；都不相关时返回空列表（零成本）。"""
+        items = self.inspect_lookup(
+            text, recent=recent, max_entries=max_entries,
+            max_chars_per_entry=max_chars_per_entry, stage=stage, scope=scope,
+            max_total_chars=max_total_chars, story_mode=story_mode,
+        )
+        return [item['content'] for item in items]

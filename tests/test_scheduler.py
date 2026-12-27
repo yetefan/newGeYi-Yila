@@ -163,22 +163,47 @@ class WedgedQueueTest(unittest.TestCase):
         finally:
             sch.shutdown()
 
+    def test_hold_releases_worker_and_preserves_other_sender(self):
+        from dataclasses import replace
+        rt = FakeRuntime({'incomplete_hold_seconds': 8})
+        sch = SessionScheduler(rt, max_workers=1)
+        first = make_msg('然后')
+        elsewhere = replace(make_msg('elsewhere'), session=replace(SESSION, target_id='other'))
+        try:
+            sch.submit(first, 'passive')
+            sch.submit(elsewhere, 'passive')
+            self.assertTrue(wait_for(lambda: len(rt.processed) == 1))
+            self.assertEqual(rt.processed[0][0], 'elsewhere')
+            sch.submit(replace(make_msg('second'), sender_id='another'), 'passive')
+            self.assertTrue(wait_for(lambda: len(rt.processed) == 3))
+            self.assertEqual([text for text, _ in rt.processed], ['elsewhere', '然后', 'second'])
+        finally:
+            sch.shutdown()
+
+    def test_private_supersession_preserves_recorded_history(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        rt = FakeRuntime({'incomplete_hold_seconds': 5})
+        rt.store = Mock()
+        sch = SessionScheduler(rt)
+        try:
+            for text in ('然后', 'second'):
+                sch.submit(replace(make_msg(text), is_group=False, history_pre_recorded=True), 'passive')
+            self.assertTrue(wait_for(lambda: len(rt.processed) == 1))
+            self.assertEqual(rt.processed[0][0], 'second')
+            rt.store.add_turn.assert_not_called()
+        finally:
+            sch.shutdown()
+
     def test_supersede_is_logged(self):
         """被后一条取代（丢掉）也要留一行，否则看起来就像「她没收到这条」。"""
         rt = FakeRuntime({'incomplete_hold_seconds': 5, 'incomplete_tails': ['然后']})
         sch = SessionScheduler(rt)
-        state = _SessionState()
-        first = make_msg('然后')
-        state.pending.append((first, 'passive'))
-
-        def _arrive_later():
-            time.sleep(0.3)
-            with sch._lock:
-                state.pending.append((make_msg('接着说'), 'passive'))
-
-        threading.Thread(target=_arrive_later, daemon=True).start()
         with self.assertLogs('newGeYi.scheduler', level='INFO') as captured:
-            self.assertTrue(sch._wait_or_superseded(state, first, 'passive'))
+            sch.submit(make_msg('然后'), 'passive')
+            sch.submit(make_msg('接着说'), 'passive')
+            self.assertTrue(wait_for(lambda: len(rt.processed) == 1))
+        self.assertEqual(rt.processed, [('接着说', 'passive')])
         self.assertIn('被后一条取代', '\n'.join(captured.output))
         sch.shutdown()
 
@@ -272,8 +297,15 @@ class ReactionOnQueueTest(unittest.TestCase):
     def test_queued_passive_reacts_outside_the_lock(self):
         """被动消息入队时贴表情，主动评估入队时不贴；调用在锁外。"""
         rt = FakeRuntime({'max_pending_per_session': 6, 'incomplete_hold_seconds': 0})
-        sch = SessionScheduler(rt)
+        sch = SessionScheduler(rt, max_workers=1)
         seen = []
+        worker_held, release_worker = threading.Event(), threading.Event()
+
+        def hold_worker():
+            worker_held.set()
+            release_worker.wait(5)
+
+        sch._executor.submit(hold_worker)
 
         class Recorder:
             def react_async(self, msg, reason):
@@ -281,12 +313,18 @@ class ReactionOnQueueTest(unittest.TestCase):
 
         rt.reactions = Recorder()
         try:
+            self.assertTrue(worker_held.wait(1))
             self.assertTrue(sch.submit(make_msg('叫她的'), 'passive'))
+            # worker 明确尚未 drain：只检查 submit 自己有没有带锁调用反应。
             self.assertEqual(seen, [('叫她的', '已收到', False)])
+            release_worker.set()
+            self.assertTrue(wait_for(lambda: rt.processed == [('叫她的', 'passive')]))
+            # 被动已消费后再检验主动不贴；否则主动本来就应被被动优先拒绝。
             seen.clear()
             self.assertTrue(sch.submit(make_msg('她自己搭话'), 'active'))
             self.assertEqual(seen, [])
         finally:
+            release_worker.set()
             sch.shutdown()
 
     def test_dropped_message_does_not_react(self):

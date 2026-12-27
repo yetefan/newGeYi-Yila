@@ -10,7 +10,7 @@
 ⚠️ 2026-11-01：这个模块以前有三条**完全静默**的路径——队列满丢消息、worker 标记卡住、
 _drain 找不到会话状态。线上表现就是「@她完全不理，日志一片干净、api_calls 一条都没有」，
 事后只能靠数据库和 py-spy 反推。现在每一条都留日志，并且加了看门狗：
-worker 标记挂着但 5 分钟没有任何进展，就重新起一个 drain——宁可多跑一次，也不能整场沉默。
+worker 的 Future 已结束或缺失且标记失效时恢复；耗时长但仍存活的任务只告警，不并发接管。
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..models import IncomingMessage
+from .message_activity import note
 
 logger = logging.getLogger('newGeYi.scheduler')
 
@@ -36,12 +37,7 @@ DEFAULT_INCOMPLETE_TAILS = (
     '我看看', '还有', '再说', '另外', '话说', '说起来', '那个啥',
 )
 
-# 按住期间的轮询间隔：够短才反应得过来，够长才不空转
-_HOLD_TICK = 0.4
-
-# 看门狗：worker_active 为真、但这么久都没有任何任务起步 → 判定上一个 drain 已经死了。
-# 阈值要明显大于「单条任务最坏耗时」（按住 8s + 下载图 10s + 网关 45s×2 次重试 + 语音派发），
-# 否则会把正在跑的长任务误判成卡死，白白并发两条回路。
+# 看门狗阈值只用于告警或恢复无 Future 的遗留标记，不能用时长推断线程死亡。
 STALE_DRAIN_SECONDS = 300.0
 
 # 队列满的告警节流：同一个会话 60 秒内只喊一次，别把日志刷爆
@@ -64,13 +60,17 @@ def looks_incomplete(text: str, tails=DEFAULT_INCOMPLETE_TAILS) -> bool:
 
 
 class _SessionState:
-    __slots__ = ('pending', 'worker_active', 'last_active', 'last_progress_at', 'warned_full_at')
+    __slots__ = ('pending', 'worker_active', 'last_active', 'last_progress_at', 'warned_full_at', 'future', 'generation', 'hold_timer', 'held_message')
 
     def __init__(self):
         self.pending: collections.deque = collections.deque()
         self.worker_active = False
         self.last_active = time.time()
-        # 上一次「真的有任务起步」的时间：看门狗靠它判断 drain 是不是死了
+        self.future = None
+        self.hold_timer = None
+        self.held_message = None
+        self.generation = 0
+        # 上一次任务起步时间仅供诊断
         self.last_progress_at = time.time()
         # 「队列满」告警的节流时间
         self.warned_full_at = 0.0
@@ -83,6 +83,7 @@ class SessionScheduler:
         self._executor = self._new_executor()
         self._states: dict[str, _SessionState] = {}
         self._lock = threading.Lock()
+        self._closed = False
 
     def _new_executor(self) -> ThreadPoolExecutor:
         return ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix='geyi')
@@ -92,52 +93,66 @@ class SessionScheduler:
         key = msg.session.as_text()
         job = (msg, kind)
         now = time.time()
-        need_kick = False
-        dropped = False
         with self._lock:
+            if self._closed:
+                note(self.runtime, msg, '调度器已关闭')
+                logger.warning('调度器已关闭，本条不再接收 | %s', key[-24:])
+                return False
             state = self._states.get(key)
             if state is None:
                 state = _SessionState()
                 self._states[key] = state
             state.last_active = now
-            # 看门狗：标记还挂着，却久到不像有任何任务在跑 → 上一个 _drain 已经死了。
-            # 不重置的话这个会话会永远沉默：后面的消息只会往 pending 里堆，堆满 6 条
-            # 之后连 submit 都直接 return False，一句日志都没有（2026-11-01 的线上故障）。
-            if state.worker_active and now - state.last_progress_at > STALE_DRAIN_SECONDS:
-                logger.warning(
-                    '会话队列疑似卡死：worker 标记挂了 %.0f 秒没有进展，重建 drain（积压 %d 条）| %s',
-                    now - state.last_progress_at, len(state.pending), key[-24:],
-                )
-                state.worker_active = False
+            if state.worker_active:
+                future = state.future
+                if (future is not None and future.done()) or (
+                    future is None and now - state.last_progress_at > STALE_DRAIN_SECONDS
+                ):
+                    logger.warning('会话队列疑似卡死：任务已结束或缺失，恢复 drain | %s', key[-24:])
+                    state.worker_active = False
+                    state.future = None
+                elif now - state.last_progress_at > STALE_DRAIN_SECONDS:
+                    # Future 仍在运行或等待线程：不能启动第二个 drain。
+                    if now - state.warned_full_at > _FULL_WARN_INTERVAL:
+                        state.warned_full_at = now
+                        logger.warning('会话任务耗时较长，保留现有 drain 等待返回 | %s', key[-24:])
             priority = self.runtime.config.get('passive_priority_enabled', True)
             if priority and kind == 'passive':
-                # 主动任务只是待评估机会，直接让位；被动消息保留原有顺序。
+                # 已排队的主动评估让位；在途评估由 ActiveRequests + cancel_event 取消。
+                for queued, queued_kind in state.pending:
+                    if queued_kind == 'active':
+                        note(self.runtime, queued, '主动搭话让位给点名回复')
                 state.pending = collections.deque(job for job in state.pending if job[1] != 'active')
             elif priority and kind == 'active' and state.pending:
+                note(self.runtime, msg, '会话队列已有优先任务')
                 return False
             max_pending = int(self.runtime.config.get('max_pending_per_session', 6))
             if len(state.pending) >= max_pending:
+                note(self.runtime, msg, '会话队列已满')
+                # 容量拒绝不应让一次 executor 提交失败留下的已接受积压永远休眠。
+                if state.pending and not state.worker_active:
+                    self._kick_locked(key, state)
                 if now - state.warned_full_at > _FULL_WARN_INTERVAL:
                     state.warned_full_at = now
                     logger.warning(
                         '会话队列已满（%d/%d），本条被丢弃 | %s | %r',
                         len(state.pending), max_pending, key[-24:], (msg.text or '')[:30],
                     )
-                dropped = True
-            else:
-                state.pending.append(job)
-                if not state.worker_active:
-                    state.worker_active = True
-                    state.last_progress_at = now
-                    self._prune_locked()
-                    need_kick = True
-        if dropped:
-            return False
-        # 被动回复先表示收到；主动任务只是评估，等确认开口时再贴。
+                return False
+            note(self.runtime, msg, '已排队')
+            state.pending.append(job)
+            if state.hold_timer is not None:
+                state.hold_timer.cancel()
+                state.hold_timer = None
+            if not state.worker_active:
+                self._prune_locked()
+                if not self._kick_locked(key, state):
+                    note(self.runtime, msg, '调度线程未能启动')
+                    state.pending.remove(job)
+                    return False
+        # 表情回应是可选副作用，不能在调度锁内执行。
         if kind == 'passive':
             self._react(msg, '已收到')
-        if need_kick:
-            self._kick(key)
         return True
 
     def passive_waiting(self, key: str) -> bool:
@@ -148,40 +163,30 @@ class SessionScheduler:
             return bool(state and any(kind == 'passive' for _, kind in state.pending))
 
     def _react(self, msg: IncomingMessage, reason: str) -> None:
-        """表情回应是可选功能：组件不在、或自己出错，都不能影响队列。"""
         client = getattr(self.runtime, 'reactions', None)
         if client is None:
             return
         try:
             client.react_async(msg, reason)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception('表情回应调用异常 | %s', reason)
 
-    def _kick(self, key: str) -> None:
-        """起一个 drain 线程任务；线程池已经关了（插件重载后事件还发到旧 runtime）就重建。"""
+    def _kick_locked(self, key: str, state: _SessionState) -> bool:
+        """在同一把锁内保留所有权并记录 Future，消除提交窗口与退出交接竞态。"""
+        if self._closed or state.worker_active or state.hold_timer is not None:
+            return False
+        state.generation += 1
+        generation = state.generation
+        state.worker_active = True
+        state.last_progress_at = time.time()
         try:
-            self._executor.submit(self._drain, key)
-            return
-        except RuntimeError as exc:  # 执行器已 shutdown
-            logger.warning('调度线程池已关闭（%s），重建后重试 | %s', exc, key[-24:])
-        except Exception:  # noqa: BLE001 - 提交失败不能把整条消息处理链路带崩
-            logger.exception('提交调度任务失败 | %s', key[-24:])
-            self._release(key)
-            return
-        try:
-            with self._lock:
-                self._executor = self._new_executor()
-            self._executor.submit(self._drain, key)
+            state.future = self._executor.submit(self._drain, key, generation)
+            return True
         except Exception:  # noqa: BLE001
-            logger.exception('重建线程池后仍然提交失败，本会话任务挂起 | %s', key[-24:])
-            self._release(key)
-
-    def _release(self, key: str) -> None:
-        """把 worker 标记放掉，让下一条消息能重新起 drain（总比永远沉默好）。"""
-        with self._lock:
-            state = self._states.get(key)
-            if state is not None:
-                state.worker_active = False
+            logger.exception('提交调度任务失败 | %s', key[-24:])
+            state.worker_active = False
+            state.future = None
+            return False
 
     # ---------- 话没说完时先按住 ----------
     def _hold_seconds(self, msg: IncomingMessage, kind: str) -> float:
@@ -209,33 +214,44 @@ class SessionScheduler:
             return 0.0
         return hold
 
-    def _wait_or_superseded(self, state: _SessionState, msg, kind: str) -> bool:
-        """按住几秒，看对方会不会接着说。
-
-        返回 True = 本条被后一条取代，调用方应该丢弃它。
-        为什么可以丢：后一条的上下文是从数据库现取的，**已经包含前一条**，
-        回一次就够；两条都回反而像抢话、像逐条应答的机器人。
-        （丢弃会留一行 INFO，以前是纯静默的，排查时看起来就像「她没收到这条」。）
-        """
-        hold = self._hold_seconds(msg, kind)
-        if hold <= 0:
+    def _defer_locked(self, key, state, msg, kind) -> bool:
+        if len(state.pending) > 1 or state.held_message is msg:
             return False
-        deadline = time.time() + hold
-        while time.time() < deadline:
-            time.sleep(_HOLD_TICK)
+        delay = self._hold_seconds(msg, kind)
+        if delay <= 0:
+            return False
+
+        def resume():
             with self._lock:
-                pending = state.pending
-                if not pending:
-                    return False          # 队列空了（异常情况），照常处理
-                if len(pending) > 1:
-                    # 后面确实又来了一条。只有也是被动回复时才取代本条；
-                    # 如果排的是主动搭话，那跟本条无关，别把人家的话吞了。
-                    if pending[1][1] == 'passive':
-                        logger.info('「话没说完」：本条被后一条取代，不再单独回 | %r',
-                                    (getattr(msg, 'text', '') or '')[:30])
-                        return True
-                    return False
-        return False
+                if self._closed or state.hold_timer is not timer:
+                    return
+                state.hold_timer = None
+                if not state.worker_active:
+                    self._kick_locked(key, state)
+
+        timer = threading.Timer(delay, resume)
+        timer.daemon = True
+        state.held_message = msg
+        state.hold_timer = timer
+        try:
+            timer.start()
+        except RuntimeError:
+            state.hold_timer = None
+            logger.warning('Cannot start hold timer; processing message immediately')
+            return False
+        return True
+
+    def _wait_or_superseded(self, state, msg, kind) -> bool:
+        with self._lock:
+            if len(state.pending) < 2 or not self._hold_seconds(msg, kind):
+                return False
+            following, next_kind = state.pending[1]
+            same_turn = (next_kind == 'passive' and following.sender_id == msg.sender_id
+                         and following.memory_space_id == msg.memory_space_id
+                         and following.space_generation == msg.space_generation)
+        if same_turn:
+            logger.info('「话没说完」：本条被后一条取代，不再单独回')
+        return same_turn
 
     def _prune_locked(self) -> None:
         """清理超过 1 小时未活动且队列为空的会话状态。"""
@@ -245,8 +261,11 @@ class SessionScheduler:
             if not st.pending and not st.worker_active and now - st.last_active > 3600:
                 del self._states[key]
 
-    def _drain(self, key: str) -> None:
-        state = self._states.get(key)
+    def _drain(self, key: str, generation=None) -> None:
+        with self._lock:
+            state = self._states.get(key)
+            if state is not None and generation is None:
+                generation = state.generation
         if state is None:
             # 以前这里静默 return，等于把这个会话的下一条消息永远埋了
             logger.warning('drain 找不到会话状态（已被清理？），本轮丢弃 | %s', key[-24:])
@@ -254,22 +273,25 @@ class SessionScheduler:
         try:
             while True:
                 with self._lock:
-                    if not state.pending:
-                        # 标记只在循环末尾的 finally 里改。这里提前清掉的话，
-                        # return 和 finally 之间进来的新消息会自己再起一个 drain，
-                        # 同一会话就会有两个任务同时跑。
+                    if self._closed or state.generation != generation or not state.pending:
                         return
                     msg, kind = state.pending[0]
+                    if self._defer_locked(key, state, msg, kind):
+                        note(self.runtime, msg, '等待未完句的下文')
+                        return
+                    state.held_message = None
                     # 每起步一条任务就算一次「有进展」，看门狗据此判断死活
                     state.last_progress_at = time.time()
                     state.worker_active = True
                 # 未完待续：按住几秒。被后一条取代就直接丢，不重复回话。
                 if self._wait_or_superseded(state, msg, kind):
+                    note(self.runtime, msg, '已并入同一人的下一句')
                     with self._lock:
                         if state.pending and state.pending[0][0] is msg:
                             state.pending.popleft()
                     # 私聊消息被取代时补写进 SQLite turns，防止私聊上下文永久丢失
-                    if not getattr(msg, 'is_group', True) and hasattr(self.runtime, 'store'):
+                    if (not getattr(msg, 'is_group', True) and not getattr(msg, 'history_pre_recorded', False)
+                            and hasattr(self.runtime, 'store')):
                         try:
                             self.runtime.store.add_turn(
                                 msg.session.as_text(), 'user', msg.text, msg.sender_id, msg.sender_name
@@ -278,7 +300,7 @@ class SessionScheduler:
                             logger.exception('被取代的私聊消息没能写入历史 | %s', key[-24:])
                     continue
                 with self._lock:
-                    if not state.pending:
+                    if self._closed or state.generation != generation or not state.pending:
                         return
                     msg, kind = state.pending.popleft()
                 try:
@@ -286,25 +308,25 @@ class SessionScheduler:
                     # 还是卡在生成里，日志上完全分不出来（2026-11-01 排障时最缺的就是这个）。
                     logger.info('任务开始 kind=%s | %s | %r',
                                 kind, key[-16:], (msg.text or '')[:30])
+                    note(self.runtime, msg, '正在生成回复')
                     self.runtime.process_job(msg, kind)
                     # 「开始了」但没有 api_calls、也没有「LLM error」→ 说明是 process_job
                     # 内部的静默早退，现在那些分支都各自留了 warning，可以对上号。
                     logger.info('任务返回 kind=%s | %s', kind, key[-16:])
                 except Exception:  # noqa: BLE001 - 单个任务失败不影响会话继续
                     # 现在会连栈一起进日志文件了（见 _ProcLogHandler），以前整条栈是丢的
+                    note(self.runtime, msg, '处理回复时发生异常')
                     logger.exception('会话任务失败（kind=%s）| %s', kind, key[-24:])
         finally:
-            # 注意：finally 里**不能 return**，否则会把正在冒泡的异常吞掉（原来是这个写法）
-            # 标记和积压必须同一次加锁判断：有积压就保持占用并只在这里重开，
-            # 不能先放标记再重开，否则 submit 会同时再开一个 drain。
+            # 所有权只在这里释放；新提交与剩余积压的交接都在同一锁内完成。
             with self._lock:
-                remaining = len(state.pending)
-                state.worker_active = bool(remaining)
-            if remaining:
-                # 还有积压：必须重新起一个 drain，否则这个会话就哑了
-                logger.warning('drain 退出时仍有 %d 条积压，重新排队 | %s',
-                               remaining, key[-24:])
-                self._kick(key)
+                if state.generation == generation:
+                    state.worker_active = False
+                    state.future = None
+                    if state.pending and state.hold_timer is None and not self._closed:
+                        logger.warning('drain 退出时仍有 %d 条积压，重新排队 | %s',
+                                       len(state.pending), key[-24:])
+                        self._kick_locked(key, state)
 
     # ---------- 诊断 ----------
     def pending_snapshot(self) -> dict:
@@ -312,7 +334,7 @@ class SessionScheduler:
         with self._lock:
             busy = {key: len(st.pending) for key, st in self._states.items() if st.pending}
             workers = sum(1 for st in self._states.values() if st.worker_active)
-            executor_down = bool(getattr(self._executor, '_shutdown', False))
+            executor_down = self._closed or bool(getattr(self._executor, '_shutdown', False))
             return {
                 'sessions': busy,
                 'total': sum(busy.values()),
@@ -321,6 +343,17 @@ class SessionScheduler:
             }
 
     def shutdown(self) -> None:
+        with self._lock:
+            self._closed = True
+            for state in self._states.values():
+                if state.hold_timer is not None:
+                    state.hold_timer.cancel()
+                    state.hold_timer = None
+                state.held_message = None
+                state.pending.clear()
+                if state.future is not None and state.future.cancel():
+                    state.worker_active = False
+                    state.future = None
         try:
             self._executor.shutdown(wait=False)
         except Exception:  # noqa: BLE001 - 关闭失败不该影响插件卸载

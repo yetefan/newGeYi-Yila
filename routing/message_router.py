@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import nullcontext
 
 from ..config import SKIP_ACTIVE  # noqa: F401  （保留导出，别的地方还在用）
 from ..models import IncomingMessage
+from ..runtime.message_activity import note
 from .attention import AttentionGate
 from .likelihood import Features
 
@@ -32,13 +34,62 @@ class MessageRouter:
         return val != '0'
 
     def _private_gate(self):
-        """私聊闸门实例挂在 runtime 上；没有就现建一个（测试用的最小 runtime）。"""
+        """私聊闸门（惰性构建，挂到 runtime 上复用）。"""
         gate = getattr(self.r, 'private_gate', None)
         if gate is None:
-            from ..runtime.private_gate import PrivateGate
+            from ..runtime.private_gate import PrivateGate  # noqa: PLC0415 - 避免循环导入
             gate = PrivateGate(self.r.store, self.r.config)
-            self.r.private_gate = gate
+            try:
+                self.r.private_gate = gate
+            except Exception:  # noqa: BLE001 - 运行时不允许挂属性就每次重建
+                pass
         return gate
+
+    def _private_active(self):
+        """私聊主动搭话服务（惰性构建）。开关关着时返回 None，调用方直接跳过。
+
+        巡检线程在**第一条私聊**到来时顺带拉起：`runtime/` 不在本次改动范围内，
+        没法在 `Runtime.start()` 里加一行 `self.private_active.start()`，
+        而开关默认关闭时这里根本不会执行，所以对既有行为零影响。
+        """
+        service = getattr(self.r, 'private_active', None)
+        if service is None:
+            if not self.r.config.get('private_active_enabled', False):
+                return None
+            from .private_active import PrivateActiveService  # noqa: PLC0415 - 避免循环导入
+            service = PrivateActiveService(self.r, self.r.config)
+            try:
+                self.r.private_active = service
+            except Exception:  # noqa: BLE001
+                pass
+        start = getattr(service, 'start', None)
+        if callable(start):
+            try:
+                start()
+            except Exception:  # noqa: BLE001 - 线程起不来也不该挡回复
+                logger.exception('私聊主动巡检线程启动失败')
+        return service
+
+    def _quota_hint(self, msg: IncomingMessage, why: str) -> str:
+        """额度用尽时提示一次（每会话每天最多一次），免得用户以为她坏了。
+
+        为什么不每次都提示：被限额挡住的消息可能连着来，逐条回等于绕过限额。
+        每天只提示一次，既解释清楚，又不至于变成刷屏。
+        """
+        key = 'priv.quota_hint:' + msg.session.as_text()
+        day = time.strftime('%Y%m%d')
+        try:
+            if str(self.r.store.get_setting(key) or '') == day:
+                return ''
+            self.r.store.set_setting(key, day)
+        except Exception:  # noqa: BLE001 - 记账失败就少说一句，别打断路由
+            return ''
+        if why == 'quota_global':
+            return ('今天来找我的人有点多，主人那边的额度快见底啦……\n'
+                    '我先省着点，明天 0 点恢复；发「伊菈今日额度」可以看自己的次数。')
+        return ('唔……今天和我聊的次数用完啦。\n'
+                '每一句都要花掉主人不少 token，我想帮他省着点，\n'
+                '明天 0 点就恢复啦～发「伊菈今日额度」可以看到剩下的次数。')
 
     # 注：这里曾经还有一个 `_group_active_on()`，跟 attention.py 里
     # `store.get_setting(f'group_active:{session_key}') == '0'` 是同一件事的两份实现，
@@ -51,6 +102,8 @@ class MessageRouter:
         排查「她为什么不回话」时，最难的是分不清「没被点名」「被动关了」
         「发送者被当成机器人」这三种静默分支——它们都不产生任何输出。
         """
+        if reason:
+            note(self.r, msg, reason)
         if not self.r.config.get('route_debug'):
             return
         logger.info(
@@ -75,6 +128,13 @@ class MessageRouter:
         if callable(is_resting) and is_resting(session_key):
             self._debug(msg, False, False, '伊菈在本群自我保护静默中')
             return
+        # 私聊主动搭话的记账：对方一开口就刷新静默计时、解除「连续冷场」熔断。
+        # 必须在下面所有 return 之前做，否则被闸门拦下的消息永远不会解除熔断。
+        # `private_active_enabled` 关着时 `_private_active()` 返回 None，什么都不做。
+        if not msg.is_group:
+            service = self._private_active()
+            if service is not None:
+                service.remember(msg)
         # 私聊里对方的每一句都是对你说的，不需要靠触发词点名。
         # 以前这里只看「有没有 @ / 有没有触发词」，结果**私聊里只要不含「伊菈」就整条丢掉**：
         # 线上实测 2026-11-01 20:47~20:50，'发语音啦'、'狗，修，金，sama~' 这样的私聊
@@ -84,7 +144,8 @@ class MessageRouter:
         if msg.is_group:
             directed = bool(msg.mentioned_bot or self._trigger_hit(msg.text))
         elif self._private_gate().trigger_only():
-            directed = self._private_gate().addressed(msg)
+            from ..runtime.private_turns import is_direct_invitation
+            directed = bool(self._private_gate().addressed(msg) or is_direct_invitation(msg.text))
         else:
             directed = True
         gate = self._gate() if msg.is_group else None
@@ -129,34 +190,31 @@ class MessageRouter:
         # 被动被关时保持安静，不把「被点名」当成主动搭话的机会
         if directed:
             if passive_allowed:
-                # 私聊再过失控三道闸（触发词已在上面判过：连发间隔 / 连发条数 / 每日限额）。
-                # 闸门只挡"排一次回复"，消息本身照常进记忆缓冲——她知道你在说啥，只是不回。
                 if not msg.is_group:
+                    coordinator = getattr(self.r, 'private_turns', None)
+                    if coordinator is not None:
+                        note(self.r, msg, '等待私聊续句')
+                        coordinator.offer(msg)
+                        return
                     gate = self._private_gate()
-                    # 检查、排队、记账占着同一把锁：中间不能插进另一条把同一个名额也用掉。
-                    with gate._lock:
+                    with getattr(gate, '_lock', nullcontext()):
                         allowed, why = gate.allow(msg)
                         if not allowed:
                             if why.startswith('quota'):
-                                logger.info('私聊额度用尽（%s），本条不回 | %s',
-                                            why, msg.session.as_text()[-12:])
-                            else:
-                                logger.debug('私聊闸门拦住（%s）| %s', why,
-                                             msg.session.as_text()[-12:])
+                                hint = self._quota_hint(msg, why)
+                                if hint:
+                                    self.r.reply(msg, hint)
                             self._debug(msg, directed, passive_allowed, '私聊闸门：' + why)
                             return
-                        if not self.r.scheduler.submit(msg, kind='passive'):
-                            logger.warning('被动回复没能进队列（会话积压已满）| %s | %r',
-                                           msg.session.as_text()[-16:], (msg.text or '')[:30])
-                        else:
+                        if self.r.scheduler.submit(msg, kind='passive'):
                             gate.commit(msg.session.as_text())
                     return
-                # 提交失败（队列满）以前是彻底静默的：用户只看到「她不理我」，
-                # 日志里连一行都没有。这里补一条，和 scheduler 里的告警对得上。
+                # 群聊保持即时被动回复。
                 if not self.r.scheduler.submit(msg, kind='passive'):
                     logger.warning('被动回复没能进队列（会话积压已满）| %s | %r',
                                    msg.session.as_text()[-16:], (msg.text or '')[:30])
-            elif self.r.config.get('route_debug'):
+            else:
+                note(self.r, msg, '被动回复已关闭' if msg.is_group else '私聊回复已关闭')
                 logger.info('被点名但本群被动回复已关，保持安静 | %s', msg.session.as_text()[-16:])
             return
 
@@ -178,6 +236,14 @@ class MessageRouter:
                 self._debug(msg, directed, passive_allowed, reason)
             decision = gate.evaluate(msg.session.as_text(), probability_factor=factor,
                                      features=self._features(msg))
+            if not decision.allow:
+                reason = getattr(decision, 'reason', '')
+                label = {'disabled': '主动搭话已关闭', 'group_off': '本群主动搭话已关闭',
+                         'quiet_hours': '安静时段', 'quota': '群聊额度用尽', 'budget': '调用预算不足',
+                         'daily_cap': '已达每日上限', 'self_gap': '刚刚回复过', 'probability': '本轮选择旁听',
+                         'backoff': '降低搭话频率', 'stopped': '已暂停主动搭话',
+                         'cooldown': '搭话冷却中'}.get(reason, '未达到主动搭话条件')
+                note(self.r, msg, '未被点名：' + label)
             if decision.allow:
                 # 冷却从「决定去评估」这一刻开始算：不管模型最后说不说，
                 # 都不该在下一条消息上再花一次 token
@@ -185,6 +251,9 @@ class MessageRouter:
                 if not self.r.scheduler.submit(msg, kind='active'):
                     logger.warning('主动搭话没能进队列（会话积压已满）| %s',
                                    msg.session.as_text()[-16:])
+
+        else:
+            note(self.r, msg, '私聊未命中触发词')
 
     def _is_owner(self, msg: IncomingMessage) -> bool:
         """是不是主人（sleep_owner_exempt 用）。取不到就按"不是"，宁可她睡着。"""

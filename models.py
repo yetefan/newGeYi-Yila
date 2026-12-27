@@ -37,6 +37,23 @@ class IncomingMessage:
     arrival_seq: int = 0
     # 发送者是否为机器人/其他插件账号（防「机器人互相引用」的刷屏循环）
     sender_is_bot: bool = False
+    # 命令处理后冻结空间及代际，排队和模型返回时据此拦截过期任务。
+    memory_space_id: str = ''
+    space_generation: int = 0
+    # 对应的用户 L0 证据；0 表示本条消息没有进入记忆缓冲。
+    memory_record_id: int = 0
+    # 私聊防抖已把原始用户轮写入 turns；process_job 不再重复添加合并文本。
+    history_pre_recorded: bool = False
+    coalesced_messages: tuple = ()
+    # 旁白任务的模式（narrate / auto / redo / retract）；普通消息为空。见 runtime/narrator.py。
+    narrator_mode: str = ''
+    # 入口接收时刻，用来区分排队的旧消息与对已发送回复的后续回应。
+    received_at: float = 0.0
+    # First persisted user turn in this reply, for point-in-time history reads.
+    history_start_seq: int = 0
+    quote_context: str = ''
+    evidence_images: tuple = ()
+    evidence_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +65,8 @@ class ModelRequest:
     request_id: str = ''
     # 本地取消信号，不写进API请求体。已发出的HTTP无法撤回，但不再重试或切渠道。
     cancel_event: Any = field(default=None, compare=False, repr=False)
+    single_attempt: bool = False
+    total_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +78,9 @@ class ModelResult:
     output_tokens: int = 0
     # 命中前缀缓存的输入 token（渠道不报就是 0）。只做观测，不参与任何逻辑。
     cached_tokens: int = 0
+    # 本次响应里**是否存在**缓存字段（显式 0 也算）。用来区分「没命中」和「渠道没上报」，
+    # 否则界面上两者都显示 0%，看不出该改提示词还是该换渠道。
+    cache_reported: bool = False
     latency_ms: int = 0
     error_code: str = ''
     error_message: str = ''

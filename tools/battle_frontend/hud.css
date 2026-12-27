@@ -1,0 +1,148 @@
+
+/* 战场周边 */
+body{--hud:clamp(10px,min(1.13vw,1.67vh),19px);--digits:"Segoe UI",Arial,sans-serif;--ink:#e7f2ff;--muted:#b1c6df;--line:#b6d2fb38}
+header,aside,nav,#power,#tip,dialog{font:400 var(--hud)/1.45 "Noto Sans SC","MiSans","Microsoft YaHei",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+.symbols{position:absolute;width:0;height:0}
+header svg,aside svg,nav svg{width:1.28em;height:1.28em;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+header{background:linear-gradient(#030c20f5,#04112688 61%,transparent);gap:.45vw;padding:0 1.65vw}
+.brand,.stat,header button,aside button,nav button,#round{display:flex;align-items:center}
+.brand{gap:.65vw;color:#f6deb1}
+.brand svg{height:4.7vh;width:4.7vh;stroke-width:.9;filter:drop-shadow(0 0 7px #ffcf7770)}
+.brand strong{font:600 min(2.85vh,2.1vw) "Noto Serif SC","STZhongsong",serif;letter-spacing:.12em}
+.brand span{margin-left:.68em;padding-left:.76em;border-left:1px solid #f1d7ad75;font-size:.81em;color:#e9efff;letter-spacing:.2em}
+header small{margin-left:.48vw;font-size:.8em;color:#a6bad2;letter-spacing:.09em}
+header button,aside button,nav button{gap:.6em;justify-content:center;letter-spacing:.065em;white-space:nowrap;transition:background .16s,color .16s}
+header button{padding:.52em .82em;border:1px solid transparent;background:#08152b77;color:#d0def0;border-radius:20px}
+header button:hover,aside button:hover,nav button:hover{border-color:transparent;background:#8dbbfa24;color:#fff4d4}
+#speed{border-color:var(--line)}
+nav,#power,#tip,#enemy{position:absolute;width:12.4vw;left:1.55vw;flex-direction:column;background:linear-gradient(112deg,#061328f5,#0b2039d9);border:1px solid var(--line);border-radius:1.35vh;box-shadow:0 6px 25px #0003;backdrop-filter:blur(10px)}
+#round b,#power b,#enemy b{font:600 1.72em/1.1 var(--digits);letter-spacing:0;color:white}
+.stat{width:100%;justify-content:space-between;color:var(--muted);letter-spacing:.04em}
+#power{display:flex;padding:1.25vh 1.1vw;top:64%;transform:translateY(-50%);gap:1.25vh;background:linear-gradient(125deg,#0b2744ea,#071a34ee)}
+#power b{color:#93ecff}
+#power span{font-size:.64em;color:#b1cce3;font-weight:400}
+.gauge{width:100%;display:flex;gap:.27vw;transform:skewX(-18deg)}
+.gauge i{height:.84vh;flex:1;background:#233e58;border-radius:1px}
+.gauge .lit{background:linear-gradient(100deg,#59c9ee,#b0faff);box-shadow:0 0 9px #35d4fe66}
+nav{left:auto;right:1.55vw;top:75%;transform:translateY(calc(-50% - 1.8vh));gap:1vh;padding:1.25vh .68vw}
+#round{justify-content:center;gap:.7em;color:#bed3ef;font-size:.96em;letter-spacing:.1em}
+#round b{font-weight:400;color:#ffe4ae;font-size:1.55em}
+#end{font-weight:600;background:linear-gradient(110deg,#ffedc5,#e7bd7f);color:#322417;border-radius:.72vh;padding:1.35vh .2vw;margin:0;width:100%;font-size:1.08em;letter-spacing:.1em;flex-direction:row-reverse;gap:.42em}
+#end svg{color:inherit;width:1em;stroke-width:2}
+#end:hover{background:#ffebbe}
+#end:disabled{opacity:.55}
+#tip{position:fixed;top:42%;transform:translateY(-50%);text-align:left;color:#e2edff;line-height:1.63;pointer-events:none;z-index:6;border:0;padding:1.25vh .9vw;background:#061328cc;white-space:pre-line;text-wrap:pretty}
+#tip:empty{display:none}
+@media(max-height:540px){
+  header small{display:none}
+  header button{padding:.36em .58em}
+  aside,nav,#power,#tip{width:13.45vw;left:.8vw}
+  nav{left:auto;right:.8vw}
+  #tip{font-size:9.5px;line-height:1.42}
+  #power b,#enemy b{font-size:1.44em}
+  #power .stat,#enemy .stat{font-size:.95em}
+}
+@media(max-aspect-ratio:4/3){
+  :root body{--hud:1.14vw}
+  .brand strong{font-size:1.83vw}
+}
+
+aside{position:absolute;left:1.55vw;width:12.4vw;align-items:flex-start;gap:1vh;flex-direction:column}
+#upper{top:10vh}
+#self,.count{display:flex;align-items:center;gap:.45em;white-space:nowrap;letter-spacing:.04em}
+#self{flex-direction:row;justify-content:space-between;font-size:.92em;color:#e1eeff}
+
+#self{bottom:4.7vh}
+.count,aside button,#tools{background:#07162adc;border:1px solid var(--line);border-radius:1.1vh;box-shadow:0 3px 12px #02081438}
+.count,aside button{height:max(4.5vh,28px);padding:0 .62em;gap:.45em}
+.count b{font:600 1.16em var(--digits);color:#abf2ff}
+
+aside svg{color:#afceed}
+aside button:hover,#tools:hover{background:#173655}
+#log{padding:0 .92em}
+#tools{padding:.53em}
+#toolMenu{position:fixed;inset:8vh 1.55vw auto auto;margin:0;padding:.48em;border:1px solid var(--line);background:#07172af7;border-radius:1.2vh;box-shadow:0 6px 26px #01061388}
+#toolMenu button{width:100%;justify-content:flex-start;padding:.8em 1.1em;border-radius:.65vh}
+@media(max-height:540px){
+  aside{width:13.45vw;left:.8vw}
+  #tools{padding:.38em}
+  #toolMenu{top:9vh;right:.8vw}
+  .count,aside button{padding:0 .48em;gap:.3em}
+}
+@media(max-aspect-ratio:3/2){
+  #self{gap:.15em;font-size:.86em}
+  .count,aside button{padding:0 .38em;gap:.25em}
+}
+
+.upperTools{width:100%;display:flex;align-items:center;justify-content:space-between}
+#enemy{position:static;width:100%;display:flex;gap:1.25vh;padding:1.25vh 1.1vw;background:linear-gradient(125deg,#391d30ed,#211325ef);border-color:#ed939955}
+#enemy .stat{color:#ffd2d4}
+#enemy b{color:#ff979a}
+#enemy .gauge .lit{background:linear-gradient(100deg,#ef515f,#ffaba6);box-shadow:0 0 9px #ff445e66}
+dialog:has(.journal){width:min(780px,94vw);max-height:86vh;padding:0 1.4em 1.4em;color:#e9f2ff;background:#091628;border:1px solid #576d88;font-size:clamp(14px,1.8vh,19px);scrollbar-color:#506985 #091628}
+dialog:has(.journal) #close{top:.8em;z-index:2;background:#162941;border-color:#516884;padding:.4em 1em}
+dialog:has(.journal) article>h2{position:sticky;top:0;z-index:1;margin:0;padding:.58em 0;background:#091628;font:600 1.4em/1.5 "Noto Sans SC","Microsoft Yahei",sans-serif}
+.journal>p{margin:.25em 0 1em;color:#b1c6df;line-height:1.6}
+.journal h3{display:flex;align-items:center;gap:1em;font-size:1em;font-weight:500;letter-spacing:.08em;color:#ffdd9e;margin:1.25em 0 .65em}
+.journal h3:after{content:"";flex:1;height:1px;background:linear-gradient(90deg,#eac68c66,transparent)}
+.entry{--side:#8cdfff;border-radius:8px;margin:.35em 0;background:#12243a;border-left:3px solid var(--side);overflow:hidden}
+.entry.opponent{--side:#ff989d;background:#251f30}
+.entry summary{list-style:none;display:flex;align-items:center;cursor:pointer;gap:.8em;padding:.57em .8em;min-height:4em}
+.entry summary::-webkit-details-marker{display:none}
+.entry summary:hover,.entry[open] summary{background:#ffffff0b}
+.entry summary img{width:2.55em;height:3.1em;object-fit:cover;border-radius:5px}
+.entry .who{color:var(--side);font-weight:550}
+.entry .action{color:#e0e9fa;border:1px solid #ffffff30;border-radius:5px;padding:.18em .5em;font-size:.9em}
+.entry .path{display:flex;align-items:center;gap:.55em;flex-wrap:wrap;flex:1}
+.entry strong{font:500 1.04em/1.5 "Noto Sans SC","Microsoft Yahei",sans-serif}
+.direction,.expand{color:#9db6d2}
+.entry[open] .expand{transform:rotate(180deg)}
+.entry .loss{color:#cad9ef;font-size:.93em}
+.loss b{color:#ffab91;font:600 1.28em var(--digits)}
+.loss span{margin-left:1em}
+.loss span b{color:#ffda90}
+.entry .large{margin:1em auto;width:min(310px,90%);font-size:1em;padding:.7em}
+.entry .large img{height:min(32vh,265px)}
+@media(max-width:900px){
+  #log{padding:0 .45em}
+  .upperTools{font-size:.92em}
+  dialog:has(.journal){padding:0 .8em .8em}
+  .entry summary{gap:.52em;padding:.45em .6em}
+}
+@media(max-width:660px){
+  .entry summary{display:grid;grid-template-columns:auto auto auto 1fr auto}
+  .entry .loss{grid-column:4;grid-row:2}
+  .expand{grid-column:5;grid-row:1}
+}
+
+/* 卡面保留关键词，解释与状态独立呈现。 */
+.large .values{color:#dbe8f9;line-height:1.55;font-variant-numeric:tabular-nums}
+.traits{display:flex;justify-content:center;gap:.56em;margin:.56em 0 .25em}
+.traits span{font:500 1em/1.5 "Noto Sans SC","Microsoft Yahei",sans-serif;letter-spacing:.1em;padding:.1em .82em;border:1px solid #efcc8866;border-radius:.32em;background:#f4cd8321;color:#ffe0a3}
+.traits span+span{color:#a5ecff;background:#4eaaff1c;border-color:#76d7f879}
+.reading{display:flex;align-items:center;justify-content:center;gap:1.6vh}
+.reading .large{flex-shrink:0}
+.reading dl{display:grid;gap:.5em;width:29vh;margin:0;font:400 clamp(11px,1.67vh,20px)/1.58 "Noto Sans SC","Microsoft YaHei",sans-serif}
+.reading dl div{border:1px solid #7295bb66;border-left:2px solid #edc889;background:linear-gradient(115deg,#152941,#071428);box-shadow:0 6px 18px #01061999;border-radius:.5em;padding:.7em .86em}
+.reading dt{font-weight:600;letter-spacing:.1em;color:#ffdc9b;margin-bottom:.17em}
+.reading dd{margin:0;color:#e3efff}
+#detail.left .reading{flex-direction:row-reverse}
+#detail{width:max-content}
+dialog .reading{clear:both;margin:1em auto;padding:0 .5em}
+dialog .reading .large{width:min(46%,270px);margin:0;font-size:1em}
+dialog .reading .large img{height:min(32vh,265px)}
+dialog .reading dl{width:48%;font-size:1em}
+@media(max-height:540px){
+  #detail .reading dl{width:36vh;line-height:1.4}
+  #detail .reading dl div{padding:.44em .66em}
+}
+@media(max-aspect-ratio:3/2){
+  #detail .reading dl{width:24vw}
+  #detail .large{width:24vw}
+}
+
+#mixing label{display:grid;grid-template-columns:6em 1fr 3em;align-items:center;margin:1.2em 0;gap:1em}
+#mixing input{accent-color:#e6c18a;max-width:90%}
+#mixing output{color:#ffdc91;text-align:right}
+#mixing p{color:#b4cee7}
+

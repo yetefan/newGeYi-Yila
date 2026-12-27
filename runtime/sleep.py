@@ -108,7 +108,7 @@ class SleepWindow:
 
     def notice_text(self) -> str:
         text = str(self.config.get('sleep_notice_text') or '').strip()
-        return text or '（迷迷糊糊翻了个身）唔……已经睡下了……有事明天说嘛……'
+        return text or '（迷迷糊糊翻了个身）唔……人家已经睡下了啦……有什么事明天再说嘛……'
 
     # ---------- 判断 ----------
     def phase(self, now: float | None = None) -> str:
@@ -207,22 +207,22 @@ class SleepWindow:
     def status_text(self, now: float | None = None) -> str:
         now = time.time() if now is None else float(now)
         if not self.enabled:
-            return '休眠：关（24 小时都在）'
+            return '作息：不睡（我二十四小时都在哦）'
         start, end = self.window
         if start < 0 or start == end:
-            return '休眠：开，但 sleep_window 解析不了（%r），按不睡处理' % (
+            return '作息：开着，可是这个时间段我读不懂（%r），只好当不睡啦' % (
                 self.config.get('sleep_window'),)
         span = '%02d:%02d-%02d:%02d' % (start // 60, start % 60, end // 60, end % 60)
         phase = self.phase(now)
         if phase == 'asleep':
             left = minutes_until(minute_of_day(now), end)
-            state = '现在正在睡（约 %d 小时后起床）' % max(1, round(left / 60))
+            state = '正睡着呢（大概 %d 小时后醒）' % max(1, round(left / 60))
         elif phase == 'pre':
-            state = '还有 %d 分钟就要去睡了' % self.minutes_to_sleep(now)
+            state = '再过 %d 分钟我就要去睡啦' % self.minutes_to_sleep(now)
         else:
-            state = '现在醒着（%d 分钟后入睡）' % self.minutes_to_sleep(now)
+            state = '醒着呢（%d 分钟后睡）' % self.minutes_to_sleep(now)
         pre = self.pre_minutes
-        return '休眠：开 | %s | %s | 睡前 %d 分钟开始犯困 | 睡着时%s' % (
+        return '作息：睡 | %s | %s | 睡前 %d 分钟就开始犯困 | 睡着了的话%s' % (
             span, state, pre,
-            '只说一句"睡着了"' if self.notice_once else '每次被叫都应一句',
+            '只迷糊应一句"睡着了"' if self.notice_once else '每次被叫都迷糊应一声',
         )

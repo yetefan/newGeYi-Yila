@@ -41,14 +41,16 @@ _HOST_HTML = r'''<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>伊菈调试台</title>
 <style>
-html,body{height:100%;margin:0;background:#0f1115;color:#e7e9ee;font:14px/1.5 system-ui,sans-serif}
+html,body{height:100%;margin:0;background:#0c090f;color:#eadde6;font:12px/1.5 system-ui,"Microsoft YaHei",sans-serif;color-scheme:dark}
 header{position:fixed;inset:0 0 auto 0;height:34px;display:flex;align-items:center;gap:10px;
-padding:0 14px;background:#171a21;border-bottom:1px solid #262b36;font-size:12px;z-index:2}
-#dot{width:8px;height:8px;border-radius:50%;background:#8a8f9c}
-#dot.ok{background:#3ecf8e}#dot.bad{background:#e5534b}
-#where{margin-left:auto;opacity:.6}
-iframe{position:fixed;inset:34px 0 0 0;width:100%;height:calc(100% - 34px);border:0;background:#fff}
-a{color:#7cc4ff}
+padding:0 17px;background:linear-gradient(90deg,#291320,#121019);border-bottom:1px solid #795466;font-size:11px;z-index:2;letter-spacing:.035em}
+header:before{content:"";width:5px;height:5px;transform:rotate(45deg);background:#bf3f70;border:1px solid #e3abc0;margin-right:3px}
+#dot{width:6px;height:6px;border-radius:50%;background:#a08c9d;box-shadow:0 0 6px #a08c9d44}
+#dot.ok{background:#a5ceb9}#dot.bad{background:#ee9baa}
+#where{margin-left:auto;color:#ae8fa3;font-size:10px}
+iframe{position:fixed;inset:34px 0 0 0;width:100%;height:calc(100% - 34px);border:0;background:#0c090f}
+a{color:#ecb5cd}
+@media(max-width:580px){header{padding:0 12px;font-size:10px}#where{font-size:9px;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 </style></head>
 <body>
 <header><span id="dot"></span><span id="state">正在连接本机 Python 面板…</span>

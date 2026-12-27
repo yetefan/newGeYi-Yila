@@ -9,6 +9,10 @@ import json
 import logging
 import os
 import shutil
+import sys
+import tempfile
+import threading
+from functools import wraps
 import time
 from pathlib import Path
 
@@ -24,7 +28,7 @@ DATA_DIR_NAME = 'newGeYi'
 # 2026-10-30：上一轮发了 v2.6.0 但只改了 app.json，这里还留在 2.5.0，
 # 于是日志/「伊菈状态」全都是 v2.5.0，和 GitHub 上的 tag 对不上。
 # 现在启动时会主动比对两个版本号，不一致就打 warning（见 version_mismatch）。
-PLUGIN_VERSION = '2.9.16'
+PLUGIN_VERSION = '2.17.3-yila.1'
 
 # 主动搭话的“无事可说不回复”标记（模型只需输出这一行即表示忽略）
 SKIP_ACTIVE = '【伊菈忽略】'
@@ -80,6 +84,17 @@ def version_mismatch() -> str:
     return ''
 
 DEFAULT_CONFIG = {
+    # 实例自动快照。周期为 0 停用，份数或容量为 0 表示该项不限。
+    'backup_hours': 24,
+    'backup_keep': 7,
+    'backup_limit_mb': 0,
+    'daily_report_enabled': True,
+    'daily_report_groups': [],       # 仅限制可启用的群，空列表不限范围。每群默认关闭，群管手动开启。
+    'daily_report_retention_days': 7, # 原始日报消息保留7天；发送去重账本持久保留。
+    'daily_report_catchup_days': 1,   # 重启只补前一天，避免大量历史日报刷屏。
+    'daily_report_chunk_chars': 18000,
+    'daily_report_max_tokens': 8192,  # 兼容推理模型，避免思考耗尽结构化输出额度。
+    'daily_report_max_chunks': 12,   # 超量时均匀抽样总结并明确标注；统计仍基于全量。
     'api_key': '',
     'api_endpoint': 'http://localhost:8787/v1',
     'api_protocol': 'anthropic',
@@ -110,14 +125,18 @@ DEFAULT_CONFIG = {
     #      "model": "deepseek-flash", "api_key": "sk-...",
     #      "extra_body": {"thinking": {"type": "disabled"}}},
     #     {"name": "relay", "kinds": ["memory_curate"], "priority": 1,
-    #      "endpoint": "https://api.ginka.cloud/v1/chat/completions",
+    #      "endpoint": "https://relay.example.com/v1/chat/completions",
     #      "model": "deepseek-v4.1-flash", "api_key": "sk-...",
     #      "extra_body": {"reasoning_effort": "low"}}
     #   ]
     # 注意：中转站**关不掉思考**（12 种写法实测全无效），官方可以。
     #      官方的 temperature 在思考模式下无效，关掉思考才生效。
     # providers 留空则退回上面的 api_endpoint / api_key / fast_model 单渠道模式。
+    # 前台渠道用 ["chat"]，后台渠道声明 ["memory_curate", "scene", "affection"]。
+    # 两条链分别管理冷却、故障切换和兜底。详细密钥只放在运行配置或环境变量中。
     'providers': [],
+    # 后台渠道名按尝试顺序排列，最后一项为后台兜底。为空时用原有后台优先级和任务首选。
+    'background_provider_order': [],
     'failover': {
         # 失败几次判定该渠道不可用（防抖动）。
         # 2026-11-07 从 1 改成 2：原来"一次超时就判死"，而上游偶发 60s 超时很常见
@@ -170,6 +189,48 @@ DEFAULT_CONFIG = {
     'mention_on_at_all': False,
     'ignore_sender_ids': [],
     'private_enabled': False,
+    # ===== 私聊主动搭话 =====
+    # 心动（4）和特别的人（5）偶尔主动找人私聊；升段剧情在好感第一次触及门槛 30 分钟后主动发起第一次尝试。
+    # 默认允许、本人可发「关闭主动私聊」退出。总开关默认关，由骰主显式开启。
+    'private_active_enabled': False,
+    # 最低阶段：低于它不会被主动找（默认 4 = 心动）
+    'private_active_min_stage': 4,
+    # 同一个人两次主动搭话的最短间隔（小时）：心动约 3 天一次，特别的人约 2 天一次
+    'private_active_interval_hours_stage4': 72,
+    'private_active_interval_hours_stage5': 48,
+    # 升段剧情的主动尝试：目标阶段 >= 这个值才会主动发起（4 = 进心动、进特别的人这两档）
+    'private_active_event_min_target_stage': 4,
+    # 好感第一次触及门槛（升段事件挂起）后多少分钟发起第一次尝试
+    'private_active_event_delay_minutes': 30,
+    # 之后每隔多少小时最多再试一次、最多共几次（两次主动都没回应会熔断，用户回话后恢复）
+    'private_active_event_retry_hours': 24,
+    'private_active_event_max_attempts': 3,
+    # 补触发：门槛调低（或功能上线）后，已经越过门槛却从没触发过升段事件的人，由巡检补挂事件（只挂事件、不替他升段），
+    # 30 分钟计时从补挂那一刻起算。关掉后只有用户下一次互动评分时才会触发。
+    'private_active_event_sweep': True,
+    # 安静满这么多小时才考虑主动开口（避免打断正在聊的人）
+    'private_active_min_silence_hours': 6.0,
+    # 同一个人每天最多主动开口几次
+    'private_active_daily_limit': 1,
+    # 免打扰时段（小时，含起点不含终点；跨零点写 23→8 这样）
+    'private_active_quiet_start': 23,
+    'private_active_quiet_end': 8,
+    # 周期性主动私聊（心动及以上）由前台模型按「随机小事 + 记忆素材」发挥；关掉或生成失败/校验不过就退回固定模板
+    'private_active_llm_enabled': True,
+    'private_active_llm_max_chars': 80,
+    'private_active_llm_max_tokens': 3000,
+    # 后台巡检间隔（秒）
+    'private_active_tick_seconds': 60,
+    'relationship_stage_up_cues': [],
+    'immersion_clause': '',
+    'private_active_profile': {},
+    'relationship_event_texts': {},
+    'galgame_event_stages': {'4': 'A', '5': 'B'},
+    # 私聊回合调度：合并短时间连发，再用本地线索决定是否接话。
+    'private_companion_mode': 'natural',  # warm / natural / focused
+    'private_companion_debounce_seconds': 2.5,
+    'private_companion_invite_delay_seconds': 0.6,
+    'private_companion_max_wait_seconds': 5.0,
     # ===== 私聊闸门（并发保护）=====
     # 私聊以前是「每句都回」，调度器只有 6 个 worker，人一多就排队、表现为"她不理人"。
     # 下面这几个开关是同一个目的：把"每句都回"降级成可控的频次。
@@ -221,6 +282,12 @@ DEFAULT_CONFIG = {
     'sponsor_ids': [],
     'sponsor_tier1_ids': [],
     'sponsor_tier2_ids': [],
+    # 赞助时限（2026-11-21，按月计）：{QQ: 'YYYY-MM-DD'}，日期是最后一个有效日（含当天）。
+    # 过期不删名单、只是不再享受权益；没有记录的名单成员 = 长期有效。面板「赞助」页与
+    # 「赞助加/赞助续」命令维护它，规则见 runtime/sponsors.py。
+    'sponsor_expiry': {},
+    # 升级保留旧名单原有长期权益，不自动补到期日；新加入者由管理命令指定月数。
+    'sponsor_expiry_migrated': False,
     'private_daily_quota_sponsor': 0,        # 旧键：两档专用额度都读不到时的回落值
     'private_daily_quota_sponsor_tier1': 100,
     'private_daily_quota_sponsor_tier2': 120,
@@ -240,6 +307,8 @@ DEFAULT_CONFIG = {
     'active_enabled': True,
     'route_debug': False,
     'worldbook_enabled': False,
+    'worldbook_max_entries': 3,
+    'worldbook_story_max_entries': 6,
     # ===== 私聊 galgame：好感度 / 关系阶段（设计见 docs/GALGAME_PLAN.md）=====
     # 总开关。关着时私聊和以前完全一样；世界书里 min_stage>0 的深层设定也不会放行（主人除外）。
     'galgame_enabled': False,
@@ -249,7 +318,7 @@ DEFAULT_CONFIG = {
     # 主人豁免：不评分、不注入关系块，世界书按最高阶段放行。
     'galgame_owner_exempt': True,
     # 额外豁免名单（role_prompt 里写死的主人 QQ；owner_ids 里的人也自动豁免）
-    'galgame_exempt_ids': ['9000000041'],
+    'galgame_exempt_ids': [],
     # 评审用的模型（留空沿用 fast_model）；它走 kind='affection'，可用 affection_provider 指到便宜渠道
     'galgame_judge_model': '',
     'galgame_judge_max_tokens': 1024,
@@ -260,6 +329,36 @@ DEFAULT_CONFIG = {
     # （"你真可爱""给你比心"）。全按越界扣，等于每个新用户第一句话就踩雷。
     # 设为 0 = 恢复旧行为（超前一点也扣分）。
     'galgame_mild_gap': 1,
+    # 沉浸篇章（2026-11-21，docs/IMMERSION_MODE.md）：玩家扮演自设角色与伊菈共演。
+    # immersion_enabled 关掉后，设定卡仍保留，但篇章按普通剧情处理（指令回「暂未开放」）。
+    'immersion_enabled': True,
+    # 沉浸篇章里要不要结算真实好感；关掉 = 整轮不评审、不加不扣（尺度仍按真实阶段）。
+    'immersion_affection_enabled': True,
+    # 沉浸篇章里加分按这个系数折算（日上限/递减/标签上限照旧；扣分不折算）。
+    # 0.5 = 同样的互动只给日常的一半，避免靠剧情绕开日常聊天的升阶节奏。
+    'immersion_affection_scale': 0.5,
+    # 篇章小结（2026-11-21）：离开剧情时留一份小结，日常聊天里她还记得这段共同经历
+    # （不并进现实记忆，单独带「剧情里的事」标签注入）。关掉 = 不注入也不再后台生成，已存的小结保留。
+    'story_recap_enabled': True,
+    # 日常聊天里注入「演过的故事」的字数上限（最多两段，不挤占原有记忆预算之外的 prompt 太多）
+    'story_recap_inject_chars': 700,
+    # 后台生成小结的输出上限（思考型渠道会把预算花在思考链上，别设太小）
+    'story_recap_max_tokens': 2400,
+    # 旁白（2026-11-21，docs/NARRATOR.md）：沉浸篇章里的 GM。用与伊菈本体同一组前台模型（kind='narrator'）。
+    'narrator_enabled': True,
+    # 每人每天最多几次成功的旁白（0 = 不限；骰主不受限；失败不计次）
+    'narrator_daily_limit': 20,
+    # 旁白正文字数上限（模型多写了会在句号处截断，超过 1.6 倍直接判不合格重试）
+    'narrator_max_chars': 180,
+    # 旁白/摘要单次输出上限（思考型渠道会把预算花在思考链上，别设太小）
+    'narrator_max_tokens': 1800,
+    # 旁白每次检索多少条世界书（对旁白全开阶段门，超出玩家阶段的标「未解锁」）
+    'narrator_lore_entries': 10,
+    # 旁白看最近几句对话；剧情摘要的字数上限
+    'narrator_recent_turns': 8,
+    'narrator_summary_chars': 700,
+    # 想把旁白单独钉在某条渠道时填渠道名；空 = 跟随聊天渠道组（前台，与伊菈本体一致）
+    'narrator_provider': '',
     # 短于这么多字（去标点后）的消息不送评审（"嗯""哦"）
     # ⚠ 2026-11-08：这一行以前被并进了上一行注释里，键**实际上不在 DEFAULT_CONFIG**，
     #   于是面板里既看不到也改不了（读取处靠 .get(...,4) 兜着，所以行为一直是对的）。
@@ -268,22 +367,52 @@ DEFAULT_CONFIG = {
     'galgame_cross_memory_min_stage': 2,
     # 难度旋钮（长度必须是 6，对应阶段 0~5；写错会自动回退默认值）：
     'galgame_thresholds': [0, 15, 50, 110, 190, 280],   # 进入各阶段所需分数
+    # 2026-11-17：有效日门槛 3/7/14/21 → 2/5/10/15。原值下从"朋友"爬到"亲近"
+    # 要连续 14 天，实测绝大多数人一周说两句，永远停在阶段 2。
     'galgame_min_days': [0, 1, 3, 7, 14, 21],           # 进入各阶段所需的"有效日"
-    'galgame_daily_cap': [12, 12, 12, 10, 9, 8],        # 各阶段每日最多加几分
+    'galgame_daily_cap': [12, 12, 12, 10, 9, 8],      # 各阶段每日最多加几分
     # 同一个标签（care/share/humor/…）每天最多记几次分。
     # 2026-11-06 从 1 改成 2：以前同一标签当天第二次起要减掉「已记过几次」，
     # 结果是「第一次 +1、之后全 0」，实测大多数人一天只能加 3~5 点，升一档要一周。
     # 现在改成每天两次、各自独立计分（第二次不折损），第三次起归零。
+    # 2026-11-17：2 → 3。原值下同标签每天只有前两次算分，实测 125 次评审里
+    # 真加分仅 39 次（31%），大量互动被同一标签限流吃掉。
+    # 默认前 4 次走常规计分，第 5、6 次仅在评审给 +2 或 +3 时按半倍率计分。
     'galgame_tag_daily_limit': 2,
+    # 边际递减：当天已经记过这么多**次**有效互动后，后续每句的加分乘以 galgame_diminish_factor。
+    # 2026-11-11：评审 70% 给 +2、日上限 12 → 6 条普通对话就顶满（群友反馈"几句话就满"）。
+    # 前 3 次足额、之后打对折 → 大约 9~10 条才满，当天总上限不变。
+    # 设为 0 关闭该机制（恢复旧行为）。presence 不计入、也不打折。
+    # 2026-11-17：3 → 5、0.5 → 0.7。配合 tag 上限放宽，让"聊很多"能换来更多分，
+    # 同时日上限不变，不至于一天刷满。
+    # 2026-11-17（二次）：5 → 6、0.7 → 0.75。再放一档，让长聊的边际收益别掉得太快。
+    'galgame_diminish_after': 6,
+    'galgame_diminish_factor': 0.75,
+    # 关系事件（告白/约定）完成时给的额外分。事件是这条线唯一的"里程碑时刻"，
+    # 原来 3 分和一次普通好互动差不多，玩家根本感觉不到变化；改成 4。
+    'galgame_event_bonus': 4.0,
+    # 刷屏判定只看这么多秒内的消息（2026-11-10 抽查：以前没有时间窗，低频私聊里
+    # 8 轮历史能横跨好几天，三天后重复一句口头禅被判 spam -1）。
+    'galgame_repeat_window_seconds': 1800,
     'memory_enabled': True,
+    # 共同经历与约定：只从启用后有完整来源的对话积累，复用现有后台提炼。
+    'memory_episodes_enabled': True,
+    # 约定提议（status=proposed）超过这么多天仍未确认就自动过期（标成已取消，列表里单独归类）。0 = 不过期。
+    # 2026-11-21 线上 42 条约定里 38 条永远停在 proposed，没有任何生命周期。
+    'memory_proposal_expire_days': 14,
+    # 群聊里同一个人的「单方回忆(user_report)」类经历，这么多秒内最多记一条（防"投喂伊菈××"刷屏）。0 = 不限。
+    'memory_group_report_window_seconds': 1800,
     # 注意：`auto_memory_enabled` 已经废除了——它从 v2.5 起就没有任何代码读，
     # 用户设 true 以为开了自动记忆，实际生效的一直是 memory_curator_enabled。
     # load_config 会把只写了旧键的老配置迁移成 memory_curator_enabled（见 _migrate_legacy_keys）。
     # ===== 自动记忆：批量提炼 =====
     'memory_curator_enabled': True,
-    # 私聊与群聊记忆库互通开关：默认关闭（私聊与群聊记忆独立隔离）。
-    # 开启后，私聊里能读到群聊的记忆；是否**反向**也开放，由下面那个键决定。
-    # 关闭时，私聊和群聊各自单独提取记忆和印象，互不影响。
+    # 私聊**能不能读到群聊记忆**的**默认值**（2026-11-09 起不再是唯一总闸）。
+    # 以前它一票决定所有人的私聊：于是「某个私聊不想被带进群聊的事」只能改全局，
+    # 一改就是所有人一起放开/关掉。现在每个私聊可以自己选：
+    #   会话里发「群聊记忆开 / 群聊记忆关」→ 覆盖；发「群聊记忆默认」→ 回到这里。
+    # 覆盖值存在 settings 的 `mempriv:<session_key>`（'1'/'0'，没有这个键 = 跟随默认）。
+    # 群聊那一侧不提供会话级开关：那个群要不要翻私聊，统一由下面 `memory_private_to_group` 决定。
     'memory_private_enabled': False,
     # 反向共享：**群聊里能不能读到私聊的记忆**（默认关）。
     # 关着 = 单向共享（私聊知道群里聊了什么，群里不知道私聊里的事）；
@@ -302,6 +431,13 @@ DEFAULT_CONFIG = {
     'memory_inject_facts': 12,      # 每轮注入几条群友事实（L2，由 6 扩至 12）
     'memory_inject_self': 6,        # 每轮注入几条她的自我记忆（L3，由 3 扩至 6）
     'memory_inject_summaries': 3,   # 每轮注入几条群摘要（L1，由 2 扩至 3）
+    # L1 摘要**保留**条数（注入只取最近几条，但「导出记忆」/面板/排查要看历史）。
+    # 2026-11-10：`trim_group_summaries()` 早就写了却**从没被调用**，大群的
+    # group_summaries 一路涨到 1800+ 条；现在每次写完摘要顺手裁到这么多条。
+    'memory_summary_keep': 200,
+    # L0 原始缓冲在「提炼游标之后」还保留多久（秒）。状态纸条要读这一段；
+    # 以前提炼完立刻删，纸条线程永远看到 0 条（2026-11-10 实测）。
+    'memory_buffer_retention_seconds': 7200,
     'memory_max_chars': 3200,       # 记忆注入总字符上限（由硬编码 900 放宽至 3200）
     'memory_relevance_enabled': True,   # 是否启用话题关键词重叠相关度召回
     'memory_relevance_weight': 0.25,    # 话题相关度在打分中的权重（0~1）
@@ -311,6 +447,22 @@ DEFAULT_CONFIG = {
     'memory_diversity_enabled': True,   # 是否启用检索召回 MMR 语义多样性去重过滤（防同类记忆霸屏）
     'memory_diversity_threshold': 0.30, # 检索去重相似度阈值（超过此值视为同类话题，只保留最高分那条）
     'memory_fuzzy_dedup_threshold': 0.60, # 写入端模糊判重阈值（超过此值视为重复事实，转为刷新已有条目）
+    # ===== 工作记忆：状态纸条（2026-11-10）=====
+    # 把「超出原文窗口、但还没进长期记忆」的那一段压成 5 行注入：
+    # 场景 / 进行中 / 她答应过 / 未解决。设计见 docs/WORKING_MEMORY_PLAN.md。
+    # 成本靠 scene_provider 分流到便宜渠道；失败只退避，不会影响正常回复。
+    'scene_enabled': True,
+    'scene_update_messages': 24,        # 新增这么多条就更新一次
+    'scene_idle_seconds': 300,          # 或空闲这么久（且有待处理消息）
+    'scene_idle_min_messages': 3,       # 空闲触发也要求至少几条：1 条就把厚纸条写薄了
+    'scene_min_interval_seconds': 180,  # 同一会话两次更新的最小间隔
+    'scene_input_messages': 80,         # 每次读多少条原文重建纸条
+    'scene_max_chars': 500,             # 纸条硬上限（塞 system 用）
+    'scene_ttl_seconds': 7200,          # 超过就不注入（别拿下午的状态答晚上的话）
+    'scene_tick_seconds': 60,           # 后台巡检间隔
+    'scene_max_tokens': 3200,           # 抽取输出上限：思考链会吃掉上千 token（400/1200 都实测截断）
+    'scene_retry_seconds': 600,         # 失败退避
+    'scene_provider': '',               # 后台场景首选（空 = 按后台顺序）
     'time_awareness_enabled': True,
     # 记忆提炼里代表「她自己」的署名（也是「AI 说了什么」的行首标签）
     'assistant_name': '伊菈',
@@ -329,6 +481,7 @@ DEFAULT_CONFIG = {
     # 下载硬上限与重定向上限：以前没有体积上限、也不拦内网地址，
     # 一个异常/恶意链接就能吃满内存，或者借她的进程去访问本机服务（2026-11-03 审查发现）。
     'image_download_max_bytes': 12 * 1024 * 1024,
+    'image_local_allowed_roots': [],
     'image_download_max_redirects': 3,
     'image_window_seconds': 0,
     'image_fresh_seconds': 120,
@@ -358,6 +511,9 @@ DEFAULT_CONFIG = {
     # 本机 OneBot HTTP 的 access_token —— 打包成 OPK 就等于把凭据一起发出去。
     'voice_auth_token': '',
     'voice_timeout': 10.0,
+    'voice_max_pending': 8,
+    'voice_max_pending_per_session': 1,
+    'voice_queue_ttl': 30.0,
     'voice_group_cooldown': 45,       # 单群语音常规冷却秒数（防刷屏）
     'voice_poke_rate': 0.25,          # 戳一戳触发语音的概率（与表情包联动）
     'voice_speed': 1.0,
@@ -393,7 +549,7 @@ DEFAULT_CONFIG = {
     'sleep_window': '23:30-07:00',
     'sleep_pre_minutes': 30,
     'sleep_notice_once': True,
-    'sleep_notice_text': '（迷迷糊糊翻了个身）唔……伊菈已经睡下了……有事明天说嘛……',
+    'sleep_notice_text': '（迷迷糊糊翻了个身）唔……人家已经睡下了啦……有什么事明天再说嘛……',
     'sleep_owner_exempt': False,
     # ===== 本地面板 =====
     # OlivOS 的「插件页面」是 1.0.x 才有的能力（webui_config 消息桥）。核心没有它时，
@@ -416,6 +572,11 @@ DEFAULT_CONFIG = {
     # 回复里 6.2% 命中，且成串连发）。开着只削头衔，不删任何设定：
     # 修女／教会／祈祷／礼拜堂照旧说，见 presentation/renderer.sanitize_religion。
     'religion_guard_enabled': True,
+    # 思考泄露守卫（2026-11-22）：模型偶发把「字数/不当客服/回一句…即可」这类规则复述当成回复发出来。
+    # 开着：识别后先重问一次（leak_retry_enabled），重问也漏就取最后一段台词，取不出来才整条不发；
+    # 见 presentation/renderer.detect_meta_leak、runtime/app._retry_if_meta_leak。
+    'meta_leak_guard_enabled': True,
+    'leak_retry_enabled': True,
     'incomplete_hold_seconds': 8,
     'incomplete_tails': [],
     # 私聊使用 SQLite 连续历史；群聊使用下面的实时旁观窗口
@@ -429,6 +590,7 @@ DEFAULT_CONFIG = {
     'request_timeout_seconds': 45,
     'max_retries': 1,
     'global_concurrency': 4,
+    'instance_model_slots': 0,
     # ── 主动搭话（大幅放宽频率与取消安静时段）────────────────────────────
     'active_shadow': True,                     # 影子模式默认开（防止新安装未调优时乱说话；实机由 config.json 覆盖为 False）
     'active_base_cooldown': 15,                # 基础最小间隔（闭环前是 180s，那是"绝对节奏"的病根）
@@ -528,6 +690,31 @@ def _find_plugin_root() -> Path:
     return BASE_DIR.parent
 
 
+# unittest 兜底状态目录（见 _unittest_state_dir；空串 = 还没建过）
+_UNITTEST_STATE = ''
+
+
+def _unittest_state_dir() -> str:
+    """unittest 进程里兜底用的隔离状态目录（进程内只建一次，且**不写环境变量**）。
+
+    为什么需要：`python -m unittest newGeYi.tests.xxx` 会**先**导入父包 `newGeYi`
+    → `__init__` → `main` → `Runtime()`，而各测试模块顶上那句"先设 GEYI_DATA_DIR 再导入"
+    要等**包导入之后**才执行 —— 直接调 unittest 时那条防护根本不成立，于是
+    `Runtime()` 会打开**线上**状态目录并跑迁移。
+    2026-11-09 就这么对生产库执行了一次 `ALTER TABLE api_calls ADD COLUMN cache_reported`
+    （只加列、行数与 token 合计不变，但这种事不该发生第二次）。
+
+    刻意不写环境变量：测试模块自己的 `setdefault('GEYI_DATA_DIR', ...)` 还要能生效，
+    这里只保护"包被导入的那一瞬间"。OlivOS 本体不会 import unittest，所以对线上无影响。
+    """
+    global _UNITTEST_STATE
+    if _UNITTEST_STATE:
+        return _UNITTEST_STATE
+    _UNITTEST_STATE = tempfile.mkdtemp(prefix='geyi_unittest_')
+    logger.warning('检测到 unittest 进程且未指定 GEYI_DATA_DIR，状态目录已隔离到 %s', _UNITTEST_STATE)
+    return _UNITTEST_STATE
+
+
 def get_state_dir() -> Path:
     """**可变状态**放这里：配置、数据库、导出的记忆、用户自己加的立绘。
 
@@ -548,6 +735,9 @@ def get_state_dir() -> Path:
     放在 data/ 的**上一层**就安全：release 只删 data 子目录。
     """
     override = os.environ.get('GEYI_DATA_DIR', '').strip()
+    if not override and 'unittest' in sys.modules:
+        # 直接 `python -m unittest` 时，包导入早于测试模块设环境变量，这里兜住
+        override = _unittest_state_dir()
     if override:
         # 测试 / 自定义模式：状态和资源合并到同一个目录，保持隔离
         path = Path(override)
@@ -713,6 +903,9 @@ def get_resource_path(name: str) -> Path:
        再「重载设定」，读到的还是 data 目录里的旧副本——等于改了不生效。
        （反方向仍然成立：谁改了 data 目录里那份、且比包里新，就按 data 那份来。）
     """
+    override = get_state_dir() / 'resources' / name
+    if override.is_file():
+        return override
     candidate = get_data_dir() / name
     source = BASE_DIR / 'data' / name
     if source.exists():
@@ -749,7 +942,21 @@ def _migrate_legacy_keys(loaded: dict, merged: dict) -> dict:
     # 本意是「开启自动记忆」，所以按它的值补 memory_curator_enabled。
     if 'auto_memory_enabled' in loaded and 'memory_curator_enabled' not in loaded:
         merged['memory_curator_enabled'] = bool(loaded['auto_memory_enabled'])
-    return merged
+    # 老赞助名单迁移不改变权益有效期。
+    from .runtime import sponsors
+    return sponsors.migrate_expiry(loaded, merged)
+
+
+# One writer order for disk, panel revisions and shared runtime configuration.
+CONFIG_LOCK = threading.RLock()
+
+
+def config_locked(function):
+    @wraps(function)
+    def locked(*args, **kwargs):
+        with CONFIG_LOCK:
+            return function(*args, **kwargs)
+    return locked
 
 
 class ConfigWriteBlocked(RuntimeError):
@@ -797,6 +1004,42 @@ def _quarantine_config(path: Path, reason: str) -> None:
                      '不会覆盖磁盘上的配置', reason)
 
 
+# 旧生成模块字段只用于离线归档，禁止进入运行配置和 WebUI。
+_RETIRED_KEYS = frozenset('image_' + name for name in """
+    gen_enabled prompt_private prompt_owner_private prompt_group stage_check_private
+    stage_check_owner_private stage_check_group generation_mode tag_world_prompt
+    tag_system_prompt tier5_prompt task_prompt preset_instruction retry_instruction
+    daily_quota steps scale sampler noise_schedule cfg_rescale outfit_negatives
+    gen_group_enabled daily_quota_tier1 daily_quota_tier2 proactive_enabled
+    proactive_chance proactive_daily_per_user allow_intimate allow_explicit
+    prompt_ds_enabled prompt_ds_url prompt_ds_model prompt_ds_key max_concurrent
+    max_pending user_cooldown_seconds artist nai_api_key nai_keys_file nai_api_base
+    nai_model portrait_dir portraits character_anchor drift_negative director_prompt
+    director_system_prompt director_system_prompt_file negative_prompt ack_selfie
+    ack_scene director_prompt_file
+""".split())
+
+
+def active_config(data):
+    return {k: v for k, v in data.items() if k not in _RETIRED_KEYS}
+
+
+def _archive_retired(path, data):
+    if not isinstance(data, dict) or not _RETIRED_KEYS.intersection(data):
+        return
+    import hashlib
+    raw = path.read_bytes()
+    folder = path.parent / 'retired-config'
+    folder.mkdir(exist_ok=True)
+    target = folder / (hashlib.sha256(raw).hexdigest() + '.json')
+    if not target.exists():
+        with target.open('xb') as archive:
+            archive.write(raw)
+    if target.read_bytes() != raw:
+        raise ConfigWriteBlocked('旧配置归档校验失败，拒绝覆盖')
+
+
+@config_locked
 def load_config() -> dict:
     path = get_config_path()
     value = copy.deepcopy(DEFAULT_CONFIG)
@@ -811,7 +1054,7 @@ def load_config() -> dict:
             try:
                 loaded = json.loads(legacy.read_text(encoding='utf-8'))
                 if isinstance(loaded, dict):
-                    value = _migrate_legacy_keys(loaded, _deep_merge(value, loaded))
+                    value = _migrate_legacy_keys(active_config(loaded), _deep_merge(value, active_config(loaded)))
             except (OSError, UnicodeError, json.JSONDecodeError):
                 pass
         save_config(value, force=True)
@@ -833,10 +1076,11 @@ def load_config() -> dict:
         _CONFIG_STATE['error'] = '%s: 顶层不是 JSON 对象' % path.name
         logger.error('%s，本次按默认值运行', _CONFIG_STATE['error'])
         return value
-    value = _migrate_legacy_keys(loaded, _deep_merge(value, loaded))
+    value = _migrate_legacy_keys(active_config(loaded), _deep_merge(value, active_config(loaded)))
     return value
 
 
+@config_locked
 def save_config(value: dict, force: bool = False) -> None:
     """原子写入配置。
 
@@ -850,7 +1094,8 @@ def save_config(value: dict, force: bool = False) -> None:
             '改好 JSON 再发「重载设定」。' % _CONFIG_STATE['error'])
     if path.exists():
         try:
-            json.loads(path.read_text(encoding='utf-8'))
+            previous = json.loads(path.read_text(encoding='utf-8'))
+            _archive_retired(path, previous)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             if not force:
                 raise ConfigWriteBlocked(
@@ -860,6 +1105,15 @@ def save_config(value: dict, force: bool = False) -> None:
             shutil.copy2(str(path), str(path.with_name(path.name + '.bak-auto')))
         except OSError:
             logger.warning('配置滚动备份失败（不影响本次写入）')
-    temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(temp, path)
+    # Unique sibling temporary file: even independent processes never share a .tmp.
+    body = json.dumps(copy.deepcopy(active_config(value)), ensure_ascii=False, indent=2)
+    fd, name = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=str(path.parent))
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as stream:
+            stream.write(body)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)

@@ -129,16 +129,14 @@ class PrivateGate:
         return self._key('use', session_key) if kind == 'user' else 'priv.gday'
 
     # ---------- 判断 ----------
-    def allow(self, msg) -> tuple[bool, str]:
-        """能不能为这条私聊消息排一次回复。返回 (放行, 原因码)。"""
+    def allow(self, msg, *, check_trigger: bool = True) -> tuple[bool, str]:
+        """检查私聊限制；主动搭话可跳过触发词，但仍经过额度及防连发。"""
         with self._lock:
-            return self._allow_locked(msg)
+            return self._allow_locked(msg, check_trigger=check_trigger)
 
-    def _allow_locked(self, msg) -> tuple[bool, str]:
+    def _allow_locked(self, msg, *, check_trigger: bool = True) -> tuple[bool, str]:
         session_key = msg.session.as_text()
-
-        # ① 触发词模式：没叫她就只当没看见（消息仍会进记忆缓冲，她知道你在说啥）
-        if not self.addressed(msg):
+        if check_trigger and not self.addressed(msg):
             return False, 'trigger'
 
         # 已打开会话中的用户发言也算互动；仍保留防连发和每日额度。
@@ -164,13 +162,18 @@ class PrivateGate:
         #   单人上限临时压到 private_quota_squeeze —— 保证晚来的人也还有得聊。
         #   为什么要这样：11-06 实测 12 个人 317 条，前两名吃掉 50.5%，
         #   全局限额一打满，后面来的人一条都排不上（不是总量不够，是分配不均）。
-        user_quota = self._effective_user_quota(getattr(msg, 'sender_id', ''))
+        uid = getattr(msg, 'sender_id', '')
+        user_quota = self._effective_user_quota(uid)
         if user_quota > 0 and self.used_today(session_key) >= user_quota:
             return False, 'quota_user'
 
         # ⑤ 全体私聊每日限额（真正管并发的那个闸）
+        #   2026-11-11：**两档赞助者不受全局限额约束**。爱发电承诺写的是
+        #   「全员挤爆的时段对你不再收紧」，只在单人额度上免收紧是不够的——
+        #   全局 400 一打满，赞助者照样一条都排不上，承诺就成了空话。
         global_quota = self._num('private_daily_quota_global', 0)
-        if global_quota > 0 and self.used_today_global() >= global_quota:
+        if (global_quota > 0 and self.used_today_global() >= global_quota
+                and not self.is_sponsor(uid)):
             return False, 'quota_global'
         return True, ''
 
@@ -252,6 +255,35 @@ class PrivateGate:
         except Exception:  # noqa: BLE001
             logger.exception('私聊闸门重置失败')
 
+    def user_usage_text(self, session_key: str) -> str:
+        """给**用户自己**看的今日额度（不含全体用量，别把服务器负载摊给所有人）。
+
+        2026-11-10 骰主反馈："大家希望私信可以查看今日额度次数"。
+        以前只有骰主的「私聊用量」能看到，普通用户被限额挡住时完全不知道为什么没回。
+        """
+        uid = str(session_key).rsplit(':', 1)[-1] if session_key else ''
+        used = self.used_today(session_key)
+        quota = self._effective_user_quota(uid)
+        tier = self.sponsor_tier(uid)
+        lines = ['【今日私聊额度】']
+        if quota > 0:
+            left = max(0, int(quota - used))
+            lines.append('已用 %d / %d 条，今天还能聊 %d 条' % (used, int(quota), left))
+            if tier:
+                lines.append('（赞助者·%s：每天 %d 条，拥挤期也不收紧）'
+                             % (sponsors.TIER_NAMES.get(tier, '档位未知'), int(quota)))
+            elif self.squeezed():
+                lines.append('（现在人多，单人额度临时收紧到 %d 条）' % int(quota))
+            else:
+                lines.append('（每天 0 点重置）')
+            if left <= 0:
+                lines.append('今天聊得够多啦，先帮主人省点 token，明天 0 点再继续～')
+        else:
+            lines.append('目前没有设置每日上限，放心聊就好～')
+        if self.trigger_only():
+            lines.append('（现在是触发词模式：叫我名字才会应～）')
+        return '\n'.join(lines)
+
     def usage_text(self, session_key: str = '') -> str:
         """给面板/命令看的一行摘要。"""
         lines = []
@@ -264,28 +296,28 @@ class PrivateGate:
                 tags = ''
                 tier = self.sponsor_tier(uid)
                 if tier:
-                    tags = '，赞助者（%s）' % sponsors.TIER_NAMES.get(tier, '档位未知')
+                    tags = '，是赞助我的人呢（%s）' % sponsors.TIER_NAMES.get(tier, '档位看不出来')
                 elif self.squeezed():
-                    tags = '，拥挤期已收紧'
-                tip = '（限额 %d%s）' % (quota, tags)
+                    tags = '，人多的时候勒紧了点'
+                tip = '（上限 %d%s）' % (quota, tags)
             else:
-                tip = '（未设单人限额）'
-            lines.append('本会话今日私聊回复 %d 条%s' % (used, tip))
+                tip = '（没给单人设上限）'
+            lines.append('这会话今天私聊我回了 %d 条%s' % (used, tip))
         used_global = self.used_today_global()
         if gquota > 0:
-            lines.append('全体私聊今日 %d 条（限额 %d，已用 %.0f%%）%s' % (
+            lines.append('大家私聊我今天一共 %d 条（上限 %d，用了 %.0f%%）%s' % (
                 used_global, gquota, used_global / gquota * 100,
-                ' ⚠ 拥挤期：单人上限已压到 %d' % self._num('private_quota_squeeze', 0)
+                ' ⚠ 人太多啦：单人上限暂时压到 %d' % self._num('private_quota_squeeze', 0)
                 if self.squeezed() else ''))
         else:
-            lines.append('全体私聊今日 %d 条（未设总限额）' % used_global)
+            lines.append('大家私聊我今天一共 %d 条（没设总上限）' % used_global)
         if self.trigger_only():
-            lines.append('模式：只在命中触发词时回应（%s）' % '、'.join(self.trigger_words()))
+            lines.append('规矩：只有听到这些词我才应（%s）' % '、'.join(self.trigger_words()))
             seconds = int(self._num('private_session_idle_seconds', 600))
             if seconds > 0:
-                lines.append('叫到后连续聊天，%d 分钟无互动自动关闭' % (seconds // 60))
+                lines.append('被叫到之后能接着聊，%d 分钟没动静我就自己安静下来' % (seconds // 60))
                 if session_key:
-                    lines.append('连续会话：' + ('已开启' if self.dialogue_open(session_key) else '已关闭，叫名字可开启'))
+                    lines.append('连着聊：' + ('开着呢' if self.dialogue_open(session_key) else '关着，叫我名字就开'))
         else:
-            lines.append('模式：私聊每句都回')
+            lines.append('规矩：私聊里你每句我都接')
         return '\n'.join(lines)

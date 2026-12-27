@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # 默认权重（先照麦麦拟合出来的形状，等我们攒够自己的日志再拟合替换）。
 # 名字对得上 `Features` 的字段；`intercept` 是截距。

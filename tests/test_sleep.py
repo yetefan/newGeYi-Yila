@@ -31,10 +31,10 @@ from newGeYi.runtime.sleep import (  # noqa: E402
     parse_window,
 )
 
-BOT = '53da3460cc454e12667452872284f47d'
-OWNER = '2332239652'
+BOT = '9857f8fabcf9aba3ca4eb5f83cc3b727'
+OWNER = '9000000001'
 STRANGER = '1000000002'
-GROUP = '9000000042'
+GROUP = '9000000005'
 
 
 def ts_at(hour: int, minute: int, day_offset: int = 0) -> float:
@@ -146,9 +146,9 @@ class PhaseTest(unittest.TestCase):
         self.assertEqual(self.window.pre_note(ts_at(12, 0)), '')
 
     def test_status_text(self):
-        self.assertIn('休眠：开', self.window.status_text(ts_at(12, 0)))
-        self.assertIn('正在睡', self.window.status_text(ts_at(2, 0)))
-        self.assertIn('分钟就要去睡', self.window.status_text(ts_at(23, 10)))
+        self.assertIn('作息：睡', self.window.status_text(ts_at(12, 0)))
+        self.assertIn('正睡着呢', self.window.status_text(ts_at(2, 0)))
+        self.assertIn('分钟我就要去睡啦', self.window.status_text(ts_at(23, 10)))
 
 
 class NoticeOnceTest(unittest.TestCase):

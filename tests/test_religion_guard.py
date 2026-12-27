@@ -24,7 +24,7 @@ from newGeYi.presentation.renderer import (  # noqa: E402
 )
 
 SESSION = SessionKey(bot_hash='hash', platform='qq', sdk='onebot',
-                     session_type='group', host_id='-', target_id='9000000042')
+                     session_type='group', host_id='-', target_id='9000000005')
 
 
 def fake_msg() -> IncomingMessage:
@@ -36,7 +36,7 @@ def fake_msg() -> IncomingMessage:
     )
 
 
-# 线上原样（2026-11-05，群 9000000042 那一串「本大主教」）
+# 线上原样（2026-11-05，群 9000000005 那一串「本大主教」）
 ONLINE_SELF_TITLE = (
     '（赞许地拍拍你的肩膀）干得太漂亮了！不愧是本大主教的得力骑士，'
     '顺便把他的牢门彻底焊死，明早草莓蛋糕端上来之前谁也不许放他出来！'
@@ -47,9 +47,9 @@ class SelfTitleTest(unittest.TestCase):
     """她自称神职高位：一律换成世俗自称，中二感保留。"""
 
     def test_all_self_titles_replaced(self):
-        for raw, want in (('本大主教', '本小姐'), ('本教皇', '本小姐'),
-                          ('本主教', '本小姐'), ('本圣女', '本小姐'),
-                          ('本祭司', '本小姐'), ('本先知', '本小姐')):
+        for raw, want in (('本大主教', '本大小姐'), ('本教皇', '本大小姐'),
+                          ('本主教', '本大小姐'), ('本圣女', '本大小姐'),
+                          ('本祭司', '本大小姐'), ('本先知', '本大小姐')):
             text, hits = sanitize_religion(f'{raw}宣布一件事')
             self.assertEqual(text, f'{want}宣布一件事', f'{raw} 没换掉')
             self.assertEqual(hits, 1)
@@ -58,12 +58,12 @@ class SelfTitleTest(unittest.TestCase):
         text, hits = sanitize_religion(ONLINE_SELF_TITLE)
         self.assertEqual(hits, 1)
         self.assertNotIn('本大主教', text)
-        self.assertIn('本小姐的得力骑士', text)
+        self.assertIn('本大小姐的得力骑士', text)
 
     def test_multiple_hits_counted(self):
         text, hits = sanitize_religion('本大主教准了。本教皇今天心情好。')
         self.assertEqual(hits, 2)
-        self.assertEqual(text, '本小姐准了。本小姐今天心情好。')
+        self.assertEqual(text, '本大小姐准了。本大小姐今天心情好。')
 
 
 class AddressTitleTest(unittest.TestCase):
@@ -108,7 +108,7 @@ class RendererIntegrationTest(unittest.TestCase):
         reply = renderer.render(ONLINE_SELF_TITLE, fake_msg())
         self.assertIsNotNone(reply)
         self.assertNotIn('本大主教', reply.text)
-        self.assertIn('本小姐', reply.text)
+        self.assertIn('本大小姐', reply.text)
 
     def test_switch_off_keeps_original(self):
         renderer = Renderer({'religion_guard_enabled': False})

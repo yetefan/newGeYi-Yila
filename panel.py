@@ -15,10 +15,14 @@ from collections import OrderedDict, deque
 from pathlib import Path
 
 from . import config as plugin_config
+from .context import aliases
+from .context import scene as scene_brief
 from .context.prompt_builder import PromptBuilder
+from .context.prompt_profiles import PROMPT_SCOPES, scene_prompt_path
 from .memory.repository import MemoryRepository
 from .models import IncomingMessage, SessionKey
 from .panel_helpers import (
+    BOOL_KEYS, NUMBER_KEYS, STRING_KEYS, LIST_KEYS, GALGAME_ARRAYS,
     EDITABLE_KEYS, SECRET_FIELDS, PanelError, Redactor, integer, text_value, validate_patch,
 )
 from .routing.likelihood import Features, contributions, resolve_threshold, score, weights_from_config
@@ -28,7 +32,8 @@ EVENT_NAME = 'newGeYi_WebUI'
 MAX_REQUEST_BYTES = 262144
 MAX_RESPONSE_BYTES = 900000
 WRITE_ACTIONS = {'config_save', 'config_reload', 'prompt_save',
-                 'relationship_set_stage', 'relationship_reset'}
+                 'relationship_set_stage', 'relationship_reset',
+                 'sponsor_update', 'sponsor_remove', 'session_companion_set'}
 
 
 def _hash(value: bytes) -> str:
@@ -71,12 +76,32 @@ class _MemoryPreview(MemoryRepository):
         pass
 
 
+class _RelationshipPreview:
+    """只读关系服务代理：供调试台预览私聊阶段与世界书解锁，不触发任何数据库写入。"""
+
+    def __init__(self, svc):
+        self.svc = svc
+
+    def stage_for(self, msg):
+        return self.svc.stage_for(msg) if self.svc is not None else None
+
+    def memory_policy(self, msg):
+        return self.svc.memory_policy(msg) if self.svc is not None else None
+
+    def block_for(self, msg):
+        if self.svc is None or not hasattr(self.svc, 'preview_block_for'):
+            return ''
+        return self.svc.preview_block_for(msg)
+
+
 class _HistoryPreview:
     def __init__(self, rows):
         self.rows = copy.deepcopy(rows)
 
-    def snapshot(self, session_key, before_source_seq, window_seconds=1800, max_messages=30, max_chars=6000):
-        rows = self.rows[-max_messages:]
+    def snapshot(self, session_key, before_source_seq, window_seconds=1800, max_messages=30, max_chars=6000,
+                 space_id=None):
+        rows = [row for row in self.rows if space_id is None
+                or (row.get('metadata') or {}).get('space_id', 'chat') == space_id][-max_messages:]
         used = 0
         kept = []
         for row in reversed(rows):
@@ -91,7 +116,7 @@ class _HistoryPreview:
 class _ReadStore:
     ALLOWED = {
         'get_setting', 'get_background', 'recent_turns', 'list_user_facts',
-        'list_self_memories', 'recent_group_summaries', 'get_user_impression',
+        'list_self_memories', 'recent_group_summaries', 'get_user_impression', 'list_episode_records',
     }
 
     def __init__(self, store):
@@ -118,10 +143,7 @@ class Panel:
             if name == 'GEYI_API_KEY' or name.startswith('GEYI_KEY_'):
                 if value:
                     self._redactor.values.add(value.strip())
-        with runtime.gateway._lock:
-            for provider, _ in runtime.gateway._pairs:
-                if provider.api_key:
-                    self._redactor.values.add(provider.api_key)
+        self._collect_gateway_secrets(runtime.gateway)
         # 不调用会 mkdir/迁移/资源镜像的 get_*_path。运行时已经持有真实数据库路径。
         self._database = Path(runtime.store.path)
         self._state = self._database.parent
@@ -148,10 +170,18 @@ class Panel:
         for name, value in os.environ.items():
             if (name == 'GEYI_API_KEY' or name.startswith('GEYI_KEY_')) and value.strip():
                 self._redactor.values.add(value.strip())
-        with self.runtime.gateway._lock:
-            for provider, _ in self.runtime.gateway._pairs:
-                if provider.api_key:
-                    self._redactor.values.add(provider.api_key)
+        self._collect_gateway_secrets(self.runtime.gateway)
+
+    def _collect_gateway_secrets(self, gateway):
+        lanes = [('foreground', getattr(gateway, 'foreground', None)),
+                 ('background', getattr(gateway, 'background', None))]
+        if lanes[0][1] is None or lanes[1][1] is None:
+            lanes = [('foreground', gateway)]
+        for _, lane in lanes:
+            with lane._lock:
+                for provider, _ in lane._pairs:
+                    if provider.api_key:
+                        self._redactor.values.add(provider.api_key)
 
     def _append_log(self, level, message, ts=None):
         # 仅读明确属于插件的环境 key；不在日志 emit 时获取 gateway 锁。
@@ -174,9 +204,34 @@ class Panel:
     def _disk(self, path: Path) -> bytes:
         return path.read_bytes() if path.is_file() else b''
 
+    @plugin_config.config_locked
     def _config_revision(self) -> str:
         return _hash(self._disk(self._config_path) + b'\x00' + _json(self.runtime.config))
 
+    @staticmethod
+    def _config_schema(keys):
+        schema = {}
+        for key in keys:
+            if key in BOOL_KEYS:
+                item = {'type': 'boolean'}
+            elif key in NUMBER_KEYS:
+                low, high, integral = NUMBER_KEYS[key]
+                item = {'type': 'integer' if integral else 'number', 'min': low, 'max': high}
+            elif key in STRING_KEYS:
+                item = {'type': 'string', 'maxLength': STRING_KEYS[key]}
+            elif key in LIST_KEYS:
+                count, cap = LIST_KEYS[key]
+                item = {'type': 'array', 'maxItems': count, 'itemMaxLength': cap}
+            elif key in GALGAME_ARRAYS:
+                low, high = GALGAME_ARRAYS[key]
+                item = {'type': 'array', 'minItems': 6, 'maxItems': 6, 'itemMin': low, 'itemMax': high}
+            else:
+                item = {'type': 'object'}
+            item['reload_required'] = key in ('panel_local_enabled', 'panel_local_port')
+            schema[key] = item
+        return schema
+
+    @plugin_config.config_locked
     def config_get(self) -> dict:
         self._refresh_secrets()
         sensitive = [key for key in EDITABLE_KEYS if key in self.runtime.config
@@ -184,21 +239,37 @@ class Panel:
         return {'config': self._redactor.clean(copy.deepcopy(self.runtime.config)),
                 'revision': self._config_revision(),
                 'editable_keys': [key for key in EDITABLE_KEYS if key not in sensitive],
+                'schema': self._config_schema([key for key in EDITABLE_KEYS
+                                               if key not in sensitive and key not in SECRET_FIELDS]),
                 'redacted_editable_keys': sensitive, 'secret_fields': SECRET_FIELDS}
 
-    def prompt_get(self) -> dict:
-        path = self._prompt_path()
+    @staticmethod
+    def _prompt_scope(params=None):
+        scope = (params or {}).get('scope', 'common')
+        if not isinstance(scope, str) or scope not in PROMPT_SCOPES:
+            raise PanelError('未知提示词场景', 'invalid_scope')
+        return scope
+
+    def prompt_get(self, params=None) -> dict:
+        scope = self._prompt_scope(params)
+        path = self._prompt_path() if scope == 'common' else scene_prompt_path(self._state, scope)
         raw = self._disk(path)
-        current = str(self.runtime.prompt_builder.role_prompt)
-        text = raw.decode('utf-8') if raw else current
+        builder = self.runtime.prompt_builder
+        current = (str(builder.role_prompt) if scope == 'common'
+                   else builder.scene_prompts.get(scope, ''))
+        text = raw.decode('utf-8') if path.is_file() else current
         revision = _hash(str(path).encode('utf-8') + b'\x00' + raw + b'\x00' + current.encode('utf-8'))
-        return {'text': self._redactor.text(text), 'revision': revision, 'path': str(path)}
+        return {'text': self._redactor.text(text), 'revision': revision, 'path': str(path),
+                'scope': scope, 'label': PROMPT_SCOPES[scope],
+                'scopes': [{'id': key, 'label': label} for key, label in PROMPT_SCOPES.items()],
+                'composition': '共同人设 + 当前场景补充；空补充仅使用共同人设'}
 
     @staticmethod
     def _confirmed(params):
         if params.get('confirm') is not True:
             raise PanelError('写操作必须显式 confirm=true', 'confirmation_required')
 
+    @plugin_config.config_locked
     def _config_save(self, params):
         self._confirmed(params)
         if params.get('revision') != self._config_revision():
@@ -208,81 +279,97 @@ class Panel:
         candidate = validate_patch(params.get('patch'), snapshot)
         if any(self._redactor.scrub(snapshot.get(key)) != snapshot.get(key) for key in params['patch']):
             raise PanelError('该配置字段含脱敏内容，先在本机移除凭据后再编辑', 'sensitive_config_field')
-        # 先写成功，再原地更新共享 dict；原函数保留损坏配置保护与滚动备份。
         plugin_config.save_config(candidate)
-        current.clear()
-        current.update(candidate)
         try:
-            self.runtime.apply_config()
-            if 'request_timeout_seconds' in params['patch']:
-                self.runtime.gateway.reload(current)
+            self.runtime.commit_config(candidate, persist=False)
         except Exception:
-            # 磁盘已提交，保留一致的配置；明确回包而不冒充未执行。
+            # Persistence completed; report component application separately.
             result = self.config_get()
             result['warnings'] = ['配置已保存；部分组件应用失败，请检查日志并重新加载']
             return result
         return self.config_get()
 
+    @plugin_config.config_locked
     def _config_reload(self, params):
         self._confirmed(params)
         if params.get('revision') != self._config_revision():
             raise PanelError('配置已改变，请重新读取后重载', 'revision_conflict')
-        snapshot = copy.deepcopy(self.runtime.config)
-        try:
-            error = self.runtime.reload_config()
-            if error:
-                raise PanelError(str(error), 'config_load_error')
-            self.runtime.gateway.reload(self.runtime.config)
-        except Exception:
-            self.runtime.config.clear()
-            self.runtime.config.update(snapshot)
-            self.runtime.apply_config()
-            self.runtime.gateway.reload(self.runtime.config)
-            raise
+        error = self.runtime.reload_config()
+        if error:
+            raise PanelError(str(error), 'config_load_error')
         return self.config_get()
 
     def _prompt_save(self, params):
         self._confirmed(params)
-        info = self.prompt_get()
+        scope = self._prompt_scope(params)
+        info = self.prompt_get(params)
         if params.get('revision') != info['revision']:
             raise PanelError('角色设定已改变，请重新读取后保存', 'revision_conflict')
-        text = text_value(params.get('text'), 'text', 100000, empty=False)
-        # 从脱敏视图保存带凭据的底稿会丢失原文；要求先人工移除底稿凭据。
-        effective = self._prompt_path()
-        original = self._disk(effective).decode('utf-8') if effective.is_file() else self.runtime.prompt_builder.role_prompt
+        text = text_value(params.get('text'), 'text', 100000, empty=scope != 'common')
+        effective = Path(info['path'])
+        builder = self.runtime.prompt_builder
+        original = (effective.read_text(encoding='utf-8') if effective.is_file()
+                    else builder.role_prompt if scope == 'common' else builder.scene_prompts.get(scope, ''))
         if self._redactor.text(original) != original:
             raise PanelError('生效设定含凭据，先在本机移除后再编辑', 'sensitive_prompt')
-        target = self._prompt_override
+        target = self._prompt_override if scope == 'common' else scene_prompt_path(self._state, scope)
         if target.is_file():
-            (self._state / 'role_prompt.webui.txt.bak-auto').write_bytes(target.read_bytes())
-        temp = self._state / 'role_prompt.webui.txt.tmp'
+            target.with_name(target.name + '.bak-auto').write_bytes(target.read_bytes())
+        temp = target.with_name(target.name + '.tmp')
         try:
             temp.write_text(text, encoding='utf-8', newline='\n')
             os.replace(temp, target)
         finally:
             if temp.is_file():
                 temp.unlink()
-        self.runtime.prompt_builder.set_role_prompt(text)
-        return self.prompt_get()
+        if scope == 'common':
+            builder.set_role_prompt(text)
+        else:
+            builder.set_scene_prompts(dict(builder.scene_prompts, **{scope: text}))
+        return self.prompt_get(params)
 
     def _provider_status(self):
         gateway = self.runtime.gateway
-        with gateway._lock:
-            providers = []
-            for provider, state in gateway._pairs:
-                providers.append({
-                    'name': provider.name, 'model': provider.model, 'priority': provider.priority,
-                    'protocol': provider.protocol, 'kinds': sorted(provider.kinds or []),
-                    'manual_only': provider.manual_only, 'configured': bool(provider.api_key),
-                    'healthy': bool(state.healthy), 'fail_count': state.fail_count,
-                    'last_error': state.last_error, 'last_ok_at': state.last_ok_at,
-                    'last_fail_at': state.last_fail_at, 'last_probe_at': state.last_probe_at,
-                    'current': provider.name == gateway._current_name,
-                    'anchor': provider.name == gateway._anchor_name, 'hold': provider.name == gateway._hold_name,
-                })
-            status = {'current': gateway._current_name, 'anchor': gateway._anchor_name,
-                      'hold': gateway._hold_name, 'history': copy.deepcopy(gateway._history[-20:])}
+        lanes = [('foreground', getattr(gateway, 'foreground', None)),
+                 ('background', getattr(gateway, 'background', None))]
+        if lanes[0][1] is None or lanes[1][1] is None:
+            lanes = [('foreground', gateway)]
+        route_data = {}
+        for lane_name, lane in lanes:
+            with lane._lock:
+                providers = []
+                for provider, state in lane._pairs:
+                    providers.append({
+                        'name': provider.name, 'model': provider.model, 'priority': provider.priority,
+                        'protocol': provider.protocol, 'kinds': sorted(provider.kinds or []),
+                        'manual_only': provider.manual_only, 'configured': bool(provider.api_key),
+                        'healthy': bool(state.healthy), 'fail_count': state.fail_count,
+                        'last_error': state.last_error, 'last_ok_at': state.last_ok_at,
+                        'last_fail_at': state.last_fail_at, 'last_probe_at': state.last_probe_at,
+                        'current': provider.name == lane._current_name,
+                        'anchor': provider.name == lane._anchor_name, 'hold': provider.name == lane._hold_name,
+                        'lane': lane_name,
+                    })
+                route_data[lane_name] = {
+                    'providers': providers,
+                    'status': {'current': lane._current_name, 'anchor': lane._anchor_name,
+                               'hold': lane._hold_name, 'history': copy.deepcopy(lane._history[-20:])},
+                }
+        # Keep the original top-level providers/status fields for older panel clients.
+        providers = route_data['foreground']['providers']
+        status = route_data['foreground']['status']
+        status['routes'] = copy.deepcopy(route_data)
         return self._redactor.clean(providers), self._redactor.clean(status)
+
+    def _feature_status(self):
+        from .routing.private_active_compose import load_private_active_profile
+        cfg = self.runtime.config
+        _, profile_error = load_private_active_profile(cfg)
+        return {
+            'private_active': {'enabled': bool(cfg.get('private_active_enabled', False)),
+                               'ready': not bool(profile_error),
+                               'reason': '待角色资料' if profile_error else '资料就绪'},
+        }
 
     def _overview(self):
         providers, status = self._provider_status()
@@ -292,6 +379,8 @@ class Panel:
             platform = getattr(bot, 'platform', {}) or {}
             bots.append({'hash': str(bot_hash), 'id': str(getattr(bot, 'id', '')),
                          'platform': str(platform.get('platform') or ''), 'sdk': str(platform.get('sdk') or '')})
+        activity = getattr(self.runtime, 'message_activity', None)
+        status['reply_activity'] = activity.snapshot() if activity is not None else []
         status['queue'] = self.runtime.scheduler.pending_snapshot()
         status['usage'] = self.runtime.store.today_stats()
         voice = getattr(self.runtime, 'voice_manager', None)
@@ -300,11 +389,12 @@ class Panel:
             status['voice'] = {'enabled': bool(voice.enabled), 'healthy': bool(healthy),
                                'reason': str(reason), 'latency_ms': latency, 'cached': True}
         return {'version': plugin_config.PLUGIN_VERSION,
+                'instance': getattr(getattr(self.runtime, 'instance', None), 'key', 'yila'),
                 'uptime_seconds': max(0, int(time.time() - self.runtime._start_time)), 'bots': bots,
                 'paths': {'config': str(self._config_path), 'state': str(self._state),
                           'database': str(self._database), 'role_prompt': str(self._prompt_path())},
-                'flags': {key: value for key, value in self.runtime.config.items() if type(value) is bool},
-                'providers': providers, 'status': status,
+                'flags': {key: value for key, value in self.runtime.config.items() if type(value) is bool and key in plugin_config.DEFAULT_CONFIG},
+                'providers': providers, 'status': status, 'features': self._feature_status(),
                 'galgame': {'enabled': bool(self.runtime.config.get('galgame_enabled')),
                             'shadow': bool(self.runtime.config.get('galgame_shadow', True)),
                             'worldbook': bool(self.runtime.config.get('worldbook_enabled'))}}
@@ -369,6 +459,18 @@ class Panel:
                 'rest_remaining_seconds': self.runtime.rest.remaining(key),
                 'memory_pending': store.buffer_pending(key, self.runtime.curator.cursor(key)),
                 'quota': self.runtime.group_profile.quota_for(key)}
+        # 工作记忆纸条（会话级，只读）：排查「她怎么知道几十分钟前的事」时看这个
+        brief = scene_brief.get_brief(store, key)
+        if brief:
+            updated = int(brief.get('updated_at') or 0)
+            info['scene'] = {
+                'text': str(brief.get('text') or ''),
+                'covered_to': int(brief.get('covered_to') or 0),
+                'updated_at': updated,
+                'age_seconds': max(0, int(time.time() - updated)) if updated else None,
+                'fresh': scene_brief.is_fresh(
+                    brief, float(self.runtime.config.get('scene_ttl_seconds', 7200) or 0)),
+            }
         # 私聊闸门的用量：排查「她为什么不回私聊」时，这几个数比翻日志直观
         try:
             session = self._session(key)
@@ -387,6 +489,19 @@ class Panel:
                     info['private_quota_global'] = int(
                         self.runtime.config.get('private_daily_quota_global', 400) or 0)
                     info['private_trigger_only'] = gate.trigger_only()
+                # 群聊记忆共享是**会话级**选择（None = 跟随默认）。排查「她怎么知道群里的事」时，
+                # 这个字段比翻 settings 表直观；写入仍只走 QQ 指令，面板不给改。
+                info['group_memory_share'] = self.runtime.memory.share_override(key)
+                info['group_memory_default'] = bool(
+                    self.runtime.config.get('memory_private_enabled', False))
+                # 自定义称呼（按 QQ 号，全局一个）：空串 = 还在用 QQ 昵称
+                info['alias'] = aliases.get(self.runtime.store, str(key).rsplit(':', 1)[-1])
+                info['private_companion_mode'] = str(
+                    self.runtime.store.get_setting('private_companion:mode:' + key) or '')
+                info['private_companion_default'] = str(
+                    self.runtime.config.get('private_companion_mode', 'natural') or 'natural')
+                info['private_companion_quiet'] = str(
+                    self.runtime.store.get_setting('private_companion:quiet:' + key) or '') == '1'
         except Exception:  # noqa: BLE001 - 面板少一个字段不算错
             pass
         return info
@@ -493,6 +608,99 @@ class Panel:
         svc.reset(uid)
         return svc.snapshot(uid, log_limit=10)
 
+    # ---------- 赞助名单（按月计的时限，规则见 runtime/sponsors.py）----------
+    def _sponsor_list(self, params=None):
+        cfg = self.runtime.config
+        rows = sponsors.describe(cfg)
+        # 认人用：最近一次发言的 QQ 昵称 + 她被要求用的「叫我」称呼；查不到就空串（页面会提示）
+        store = getattr(self.runtime, 'store', None)
+        names = {}
+        if store is not None:
+            try:
+                names = store.latest_sender_names([r['user_id'] for r in rows])
+            except Exception:  # noqa: BLE001 - 查昵称失败不能让名单打不开
+                names = {}
+        for row in rows:
+            row['name'] = names.get(row['user_id'], '')
+            row['alias'] = aliases.get(store, row['user_id']) if store is not None else ''
+        return {'items': rows, 'total': len(rows), 'today': sponsors.today_of().isoformat(),
+                'active': sum(1 for r in rows if r['status'] != 'expired'),
+                'expired': sum(1 for r in rows if r['status'] == 'expired'),
+                'tier_names': {str(k): v for k, v in sponsors.TIER_NAMES.items()},
+                'max_months': sponsors.MAX_MONTHS}
+
+    @plugin_config.config_locked
+    def _sponsor_commit(self, changes):
+        candidate = copy.deepcopy(self.runtime.config)
+        candidate.update(changes)
+        plugin_config.save_config(candidate)
+        try:
+            self.runtime.commit_config(candidate, persist=False)
+        except Exception:
+            result = self._sponsor_list()
+            result['warnings'] = ['名单已保存；部分组件应用失败，请检查日志并重新加载']
+            return result
+        return self._sponsor_list()
+
+    def _sponsor_update(self, params):
+        """加人 / 续费 / 减月 / 改档 / 指定到期日：同一个入口，语义全在 sponsors.plan_member。"""
+        self._confirmed(params)
+        uid = self._user_id(params)
+        tier = params.get('tier')
+        if tier is not None:
+            tier = integer(tier, 'tier', 1, 2)
+        months = params.get('months')
+        if months is not None:
+            months = integer(months, 'months', -sponsors.MAX_MONTHS, sponsors.MAX_MONTHS)
+        expiry = params.get('expiry')
+        if expiry is not None:
+            expiry = sponsors.parse_day(expiry)
+            if expiry is None:
+                raise PanelError('expiry 必须是 YYYY-MM-DD')
+        if tier is None and months is None and expiry is None:
+            raise PanelError('至少给出 tier / months / expiry 之一')
+        with plugin_config.CONFIG_LOCK:
+            try:
+                changes = sponsors.plan_member(self.runtime.config, uid, tier=tier, months=months,
+                                               expiry=expiry)
+            except ValueError as exc:
+                raise PanelError(str(exc))
+            return self._sponsor_commit(changes)
+
+    def _sponsor_remove(self, params):
+        self._confirmed(params)
+        uid = self._user_id(params)
+        with plugin_config.CONFIG_LOCK:
+            changes = sponsors.plan_remove(self.runtime.config, uid)
+            if changes is None:
+                raise PanelError('这个号不在赞助名单里', 'not_found')
+            return self._sponsor_commit(changes)
+
+    def _session_companion_set(self, params):
+        self._confirmed(params)
+        key = params.get('session_key')
+        session = self._session(key)
+        if getattr(session, 'session_type', '') != 'private':
+            raise PanelError('仅私聊会话支持设置陪聊模式', 'invalid_session')
+        store = self.runtime.store
+        mode = params.get('mode')
+        quiet = params.get('quiet')
+        if 'mode' in params and mode not in (None, '', 'warm', 'natural', 'focused'):
+            raise PanelError('mode 必须是 warm、natural、focused 或空字符串')
+        if 'quiet' in params and type(quiet) is not bool:
+            raise PanelError('quiet 必须是布尔值')
+        with store.transaction():
+            if 'mode' in params:
+                store.set_setting('private_companion:mode:' + key, mode or '')
+            if 'quiet' in params:
+                store.set_setting('private_companion:quiet:' + key, '1' if quiet else '')
+        return {
+            'session_key': key,
+            'private_companion_mode': str(store.get_setting('private_companion:mode:' + key) or ''),
+            'private_companion_default': str(self.runtime.config.get('private_companion_mode', 'natural') or 'natural'),
+            'private_companion_quiet': str(store.get_setting('private_companion:quiet:' + key) or '') == '1',
+        }
+
     def _history(self, key, is_group, limit=60, window_seconds=None):
         live = getattr(self.runtime, 'live_context', None)
         if not is_group or live is None:
@@ -530,7 +738,11 @@ class Panel:
         memory = _MemoryPreview(facade, cfg)
         builder = PromptBuilder(cfg, facade, memory, self.runtime.worldbook,
                                 _HistoryPreview(history), images=None, renderer=self.runtime.renderer)
+        builder.relationship = _RelationshipPreview(getattr(self.runtime, 'relationship', None))
         builder.set_role_prompt(self.runtime.prompt_builder.role_prompt)
+        builder.set_scene_prompts(self.runtime.prompt_builder.scene_prompts)
+        builder.permissions = self.runtime.permissions
+        builder.sleep_window = getattr(self.runtime, 'sleep', None)
         messages = builder.build(msg, is_active=active)
         directed = mentioned or any(word in text for word in (cfg['triggers'] or ['伊菈'])) or not is_group
         passive_allowed = (cfg['passive_enabled'] and self.runtime.store.get_setting('group_passive:' + key) != '0'
@@ -566,10 +778,14 @@ class Panel:
                           'passive_allowed': bool(passive_allowed), 'score': probability, 'threshold': threshold,
                           'contributions': contributions(features, weights), 'model_evaluated': False,
                           'preview_mode': 'simplified_read_only'},
+                'prompt_scope': builder.prompt_scope(msg),
+                'prompt_scope_label': PROMPT_SCOPES[builder.prompt_scope(msg)],
                 'messages': messages,
                 'summary': {'message_count': len(messages), 'history_count': len(history),
                             'chars': sum(len(str(row['content'])) for row in messages),
-                            'omitted': ['image_download', 'video', 'web', 'voice', 'full_active_gate'],
+                            'omitted': ['image_download', 'video', 'web', 'voice', 'relationship_state',
+                                         'private_trigger_and_idle', 'private_rate_and_quota_gate',
+                                         'sleep_gate', 'command_router', 'sender_bot_detection', 'full_active_gate'],
                             'note': '仅预览文本上下文与本地分数；不代表完整闸门放行或实际模型回复'},
                 'effects': {'network': False, 'send': False, 'persist': False}}
 
@@ -582,18 +798,71 @@ class Panel:
         return {'items': items, 'next_since': items[-1]['id'] if items else since,
                 'dropped': bool(since and oldest > since + 1)}
 
+    def _worldbook(self):
+        """Return the active, normalized worldbook entries without touching source files."""
+        entries = []
+        sources = list(getattr(self.runtime.worldbook, 'entries', ()) or ())
+        used_bytes = 0
+        truncated = False
+        for source in sources[:300]:
+            if not isinstance(source, dict):
+                continue
+            item = {}
+            for key in ('id', 'keywords', 'weak_keywords', 'excludes', 'links'):
+                values = source.get(key)
+                if key == 'id':
+                    item[key] = str(values or '')[:200]
+                elif isinstance(values, (list, tuple)):
+                    item[key] = [str(value)[:200] for value in values[:100]]
+                else:
+                    item[key] = []
+            item['content'] = str(source.get('content') or '')[:12000]
+            item['always'] = bool(source.get('always'))
+            item['topic'] = bool(source.get('topic'))
+            item['scope'] = source.get('scope') if source.get('scope') in ('private', 'group', 'both') else 'both'
+            item['min_stage'] = source.get('min_stage') if type(source.get('min_stage')) is int else None
+            item['max_stage'] = source.get('max_stage') if type(source.get('max_stage')) is int else None
+            item['priority'] = source.get('priority') if isinstance(source.get('priority'), (int, float)) else 0
+            item['max_chars'] = source.get('max_chars') if type(source.get('max_chars')) is int else None
+            categories = []
+            if item['always']:
+                categories.append('常驻设定')
+            if item['topic']:
+                categories.append('主动谈资')
+            if item['scope'] != 'both':
+                categories.append('私聊限定' if item['scope'] == 'private' else '群聊限定')
+            if item['min_stage'] is not None or item['max_stage'] is not None:
+                categories.append('阶段限定')
+            if item['keywords'] or item['weak_keywords']:
+                categories.append('关键词触发')
+            if item['links']:
+                categories.append('关联条目')
+            item['display_categories'] = categories or ['普通条目']
+            item_bytes = len(_json(item))
+            if used_bytes + item_bytes > 780000:
+                truncated = True
+                break
+            entries.append(item)
+            used_bytes += item_bytes
+        return {'items': entries, 'total': len(sources), 'truncated': truncated or len(sources) > len(entries)}
+
     def _dispatch(self, params):
         action = params.get('action')
         actions = {'overview': lambda: self._overview(), 'config_get': self.config_get,
+                   'worldbook': self._worldbook,
                    'config_save': lambda: self._config_save(params),
-                   'config_reload': lambda: self._config_reload(params), 'prompt_get': self.prompt_get,
+                   'config_reload': lambda: self._config_reload(params), 'prompt_get': lambda: self.prompt_get(params),
                    'prompt_save': lambda: self._prompt_save(params), 'sessions': lambda: self._sessions(params),
                    'session_get': lambda: self._session_get(params),
                    'debug_preview': lambda: self._debug_preview(params), 'logs': lambda: self._get_logs(params),
                    'relationship_list': lambda: self._relationship_list(params),
                    'relationship_get': lambda: self._relationship_get(params),
                    'relationship_set_stage': lambda: self._relationship_set_stage(params),
-                   'relationship_reset': lambda: self._relationship_reset(params)}
+                   'relationship_reset': lambda: self._relationship_reset(params),
+                   'sponsor_list': lambda: self._sponsor_list(params),
+                   'sponsor_update': lambda: self._sponsor_update(params),
+                   'sponsor_remove': lambda: self._sponsor_remove(params),
+                   'session_companion_set': lambda: self._session_companion_set(params)}
         if not isinstance(action, str) or action not in actions:
             raise PanelError('未知 WebUI action', 'unknown_action')
         return actions[action]()

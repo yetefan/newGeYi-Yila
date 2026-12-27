@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import sqlite3
 import threading
-import logging
-import math
 import time
 from typing import Any, Optional
 
@@ -114,7 +114,23 @@ def text_similarity(text1: str, text2: str) -> float:
     jaccard = inter / len(all1 | all2)
     return 0.5 * overlap + 0.5 * jaccard
 
+logger = logging.getLogger('newGeYi.database')
+
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS publications (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, author TEXT NOT NULL,
+ client TEXT NOT NULL, uid TEXT NOT NULL, created TEXT NOT NULL, genre TEXT NOT NULL,
+ randomized INTEGER NOT NULL, request TEXT NOT NULL, source TEXT NOT NULL,
+ body TEXT NOT NULL, layout TEXT NOT NULL, version TEXT, pages TEXT, words INTEGER NOT NULL
+);
+-- 遗忘水位只存标识与版本，不保存已删除的正文；旧模型任务提交前必须校验。
+CREATE TABLE IF NOT EXISTS forget_state(
+    scope TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    generation INTEGER NOT NULL DEFAULT 0,
+    buffer_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(scope, user_id)
+);
 CREATE TABLE IF NOT EXISTS turns(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_key TEXT NOT NULL,
@@ -126,7 +142,8 @@ CREATE TABLE IF NOT EXISTS turns(
     model TEXT DEFAULT '',
     in_tokens INTEGER DEFAULT 0,
     out_tokens INTEGER DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_turns_sk ON turns(session_key, seq);
 
@@ -162,6 +179,7 @@ CREATE TABLE IF NOT EXISTS api_calls(
     in_tokens INTEGER DEFAULT 0,
     out_tokens INTEGER DEFAULT 0,
     cached_tokens INTEGER DEFAULT 0,
+    cache_reported INTEGER DEFAULT 0,
     latency_ms INTEGER DEFAULT 0,
     ok INTEGER DEFAULT 1,
     error_code TEXT DEFAULT ''
@@ -180,9 +198,51 @@ CREATE TABLE IF NOT EXISTS memory_buffer(
     sender_id TEXT DEFAULT '',
     sender_name TEXT DEFAULT '',
     content TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_mbuf_sk ON memory_buffer(session_key, id);
+
+-- 共同经历与承诺独立于legacy self_memory，不自动迁移旧资料。
+CREATE TABLE IF NOT EXISTS memory_events(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_key TEXT NOT NULL, space_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    summary TEXT NOT NULL, evidence_type TEXT NOT NULL,
+    result TEXT NOT NULL DEFAULT '', hook TEXT NOT NULL DEFAULT '', story_time TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mevent_owner ON memory_events(session_key,space_id,user_id,id);
+CREATE TABLE IF NOT EXISTS memory_commitments(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_key TEXT NOT NULL, space_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    promisor TEXT NOT NULL DEFAULT 'assistant', recipient_id TEXT NOT NULL,
+    content TEXT NOT NULL, condition TEXT NOT NULL DEFAULT '', due_text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', event_id INTEGER,
+    supersedes_id INTEGER, superseded_by INTEGER,
+    version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcommit_owner ON memory_commitments(session_key,space_id,user_id,status,id);
+CREATE TABLE IF NOT EXISTS memory_episode_evidence(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, entity_id INTEGER NOT NULL, entity_version INTEGER NOT NULL,
+    session_key TEXT NOT NULL, space_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    record_id INTEGER NOT NULL, quote TEXT NOT NULL, content_hash TEXT NOT NULL,
+    role TEXT NOT NULL, recipient_id TEXT NOT NULL, delivery_level TEXT NOT NULL,
+    message_id TEXT NOT NULL, reply_to TEXT NOT NULL, occurred_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mevidence_owner ON memory_episode_evidence(kind,entity_id);
+CREATE TABLE IF NOT EXISTS memory_episode_operations(
+    operation_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL,
+    kind TEXT NOT NULL, entity_id INTEGER NOT NULL,
+    session_key TEXT NOT NULL, user_id TEXT NOT NULL
+);
+-- 墓碑只留身份与自增ID/水位，永久保留，不存被删正文。
+CREATE TABLE IF NOT EXISTS memory_episode_tombstones(
+    kind TEXT NOT NULL, entity_id INTEGER NOT NULL,
+    session_key TEXT NOT NULL, space_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    buffer_id INTEGER NOT NULL, deleted_at INTEGER NOT NULL,
+    PRIMARY KEY(kind,entity_id)
+);
 
 -- L1：群级滚动摘要。只放公共事件，严禁放任何人的个人事实。
 CREATE TABLE IF NOT EXISTS group_summaries(
@@ -336,6 +396,33 @@ def is_private_session_key(session_key: str) -> bool:
     return ':private:' in key or '|private|' in key or key.endswith('|private')
 
 
+class _StoreTransaction:
+    def __init__(self, conn):
+        self.conn = conn
+        self.nested = False
+
+    def __enter__(self):
+        self.nested = self.conn.in_transaction
+        self.conn.execute('SAVEPOINT forget_nested' if self.nested else 'BEGIN IMMEDIATE')
+        return self.conn
+
+    def __exit__(self, exc_type, exc, traceback):
+        if self.nested:
+            if exc_type is not None:
+                self.conn.execute('ROLLBACK TO forget_nested')
+            self.conn.execute('RELEASE forget_nested')
+        else:
+            try:
+                self.conn.execute('ROLLBACK' if exc_type is not None else 'COMMIT')
+            except Exception:
+                # COMMIT本身也可能失败（锁/磁盘/约束等）；释放活动事务，
+                # 防止下一轮误把未提交的半批当作嵌套事务继续写。
+                if self.conn.in_transaction:
+                    self.conn.execute('ROLLBACK')
+                raise
+        return False
+
+
 class SQLiteStore:
     """线程安全（thread-local 连接）的 SQLite 存储。"""
 
@@ -353,6 +440,38 @@ class SQLiteStore:
             conn.execute('PRAGMA synchronous=NORMAL')
             self._local.conn = conn
         return conn
+
+    def transaction(self):
+        """短写事务，可嵌套；只用于本地快照/提交，禁止把模型调用放进来。"""
+        return _StoreTransaction(self._conn())
+
+    def forget_epoch(self) -> int:
+        return int(self.get_setting('memory.forget_epoch', '0') or 0)
+
+    def forget_generation(self, scope: str, user_id: str) -> int:
+        row = self._conn().execute(
+            'SELECT generation FROM forget_state WHERE scope=? AND user_id=?',
+            (str(scope), str(user_id))).fetchone()
+        return int(row[0]) if row else 0
+
+    def forget_watermark(self, scope: str, user_id: str) -> int:
+        row = self._conn().execute(
+            'SELECT buffer_id FROM forget_state WHERE scope=? AND user_id=?',
+            (str(scope), str(user_id))).fetchone()
+        return int(row[0]) if row else 0
+
+    def _advance_forget(self, scope: str, user_id: str, buffer_id: int) -> None:
+        self._conn().execute(
+            'INSERT INTO forget_state(scope,user_id,generation,buffer_id) VALUES(?,?,1,?) '
+            'ON CONFLICT(scope,user_id) DO UPDATE SET generation=generation+1, '
+            'buffer_id=MAX(buffer_id,excluded.buffer_id)',
+            (str(scope), str(user_id), int(buffer_id)))
+
+    def _buffer_high_watermark(self) -> int:
+        # AUTOINCREMENT 序列在删光所有行后仍单调，水位在重启后继续有效。
+        row = self._conn().execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='memory_buffer'").fetchone()
+        return int(row[0]) if row else 0
 
     def close(self) -> None:
         """关掉本线程的连接（测试/退出用）。
@@ -388,9 +507,18 @@ class SQLiteStore:
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
         """老库补列：只做加法，绝不删列——升级不能把数据搞丢。"""
+        turn_cols = {row[1] for row in conn.execute('PRAGMA table_info(turns)')}
+        if turn_cols and 'metadata' not in turn_cols:
+            conn.execute("ALTER TABLE turns ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+        buffer_cols = {row[1] for row in conn.execute('PRAGMA table_info(memory_buffer)')}
+        if buffer_cols and 'metadata' not in buffer_cols:
+            conn.execute("ALTER TABLE memory_buffer ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
         cols = {row[1] for row in conn.execute('PRAGMA table_info(api_calls)')}
         if cols and 'cached_tokens' not in cols:
             conn.execute('ALTER TABLE api_calls ADD COLUMN cached_tokens INTEGER DEFAULT 0')
+        # 渠道有没有透传缓存字段（2026-11-09 新增）：老库补列，默认 0 = 当时没记录，按"未上报"算。
+        if cols and 'cache_reported' not in cols:
+            conn.execute('ALTER TABLE api_calls ADD COLUMN cache_reported INTEGER DEFAULT 0')
         # 印象表增加 scope 支持（区分 group 与 private，独立提炼互不覆盖）
         try:
             imp_cols = {row[1] for row in conn.execute('PRAGMA table_info(user_impressions)')}
@@ -478,46 +606,68 @@ class SQLiteStore:
         model: str = '',
         in_tokens: int = 0,
         out_tokens: int = 0,
+        metadata=None,
     ) -> int:
-        conn = self._conn()
-        # 取号、插入、裁剪放在同一个写事务里：连接是自动提交模式，
-        # 分开执行时两个线程会拿到同一个 seq，历史顺序就乱了。
-        own_tx = not conn.in_transaction
-        if own_tx:
-            conn.execute('BEGIN IMMEDIATE')
-        try:
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError('turn metadata must be object')
+        encoded = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        # Sequence allocation, insert and trimming share a transaction across threads.
+        with self.transaction() as conn:
             row = conn.execute(
                 'SELECT COALESCE(MAX(seq), 0) FROM turns WHERE session_key=?', (session_key,)
             ).fetchone()
             seq = int(row[0]) + 1
             conn.execute(
-                'INSERT INTO turns(session_key, seq, role, sender_id, sender_name, content, model, in_tokens, out_tokens, created_at) '
-                'VALUES(?,?,?,?,?,?,?,?,?,?)',
-                (session_key, seq, role, sender_id, sender_name, content, model, in_tokens, out_tokens, int(time.time())),
+                'INSERT INTO turns(session_key, seq, role, sender_id, sender_name, content, model, in_tokens, '
+                'out_tokens, created_at, metadata) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                (session_key, seq, role, sender_id, sender_name, content, model, in_tokens, out_tokens,
+                 int(time.time()), encoded),
             )
-            # 控制单会话总行数，防止无限增长
             conn.execute(
                 'DELETE FROM turns WHERE session_key=? AND seq <= ?',
                 (session_key, seq - KEEP_TURNS_PER_SESSION),
             )
-            if own_tx:
-                conn.execute('COMMIT')
-        except BaseException:
-            if own_tx and conn.in_transaction:
-                conn.execute('ROLLBACK')
-            raise
         return seq
 
-    def recent_turns(self, session_key: str, limit: int = 12) -> list[dict]:
+    def recent_turns(self, session_key: str, limit: int = 12, *, before_seq: int = 0) -> list[dict]:
+        boundary = ' AND seq < ?' if before_seq else ''
+        params = (session_key, before_seq, limit) if before_seq else (session_key, limit)
         rows = self._conn().execute(
-            'SELECT role, sender_id, sender_name, content FROM turns '
-            'WHERE session_key=? ORDER BY seq DESC LIMIT ?',
-            (session_key, limit),
+            'SELECT role, sender_id, sender_name, content, created_at, metadata FROM turns '
+            f'WHERE session_key=?{boundary} ORDER BY seq DESC LIMIT ?',
+            params,
         ).fetchall()
-        return [
-            {'role': r[0], 'sender_id': r[1], 'sender_name': r[2], 'content': r[3]}
-            for r in reversed(rows)
-        ]
+        out = []
+        for r in reversed(rows):
+            try:
+                metadata = json.loads(r[5] or '{}')
+            except (TypeError, ValueError):
+                metadata = {}
+            out.append({'role': r[0], 'sender_id': r[1], 'sender_name': r[2], 'content': r[3],
+                        'created_at': r[4], 'metadata': metadata if isinstance(metadata, dict) else {}})
+        return out
+
+    def latest_sender_names(self, user_ids) -> dict:
+        """一批 QQ 号 → 最近一次发言时带的昵称（面板里认人用）。查不到的号不在结果里。
+
+        先看私聊历史（turns），再看群聊缓冲（memory_buffer）补漏；各一条 GROUP BY 查询，
+        不会按人逐个扫表。昵称是平台发来的原样文本，调用方展示时自己负责转义/脱敏。
+        """
+        wanted = [str(u).strip() for u in user_ids if str(u or '').strip()]
+        found: dict = {}
+        for table in ('turns', 'memory_buffer'):
+            missing = [u for u in wanted if u not in found]
+            for start in range(0, len(missing), 200):
+                chunk = missing[start:start + 200]
+                marks = ','.join('?' for _ in chunk)
+                rows = self._conn().execute(
+                    "SELECT sender_id, sender_name, MAX(id) FROM %s WHERE role='user' AND sender_id IN (%s) "
+                    "AND sender_name<>'' GROUP BY sender_id" % (table, marks), chunk).fetchall()
+                for uid, name, _ in rows:
+                    name = str(name or '').strip()
+                    if name and name != uid:
+                        found[str(uid)] = name
+        return found
 
     def clear_turns(self, session_key: str) -> None:
         self._conn().execute('DELETE FROM turns WHERE session_key=?', (session_key,))
@@ -582,12 +732,15 @@ class SQLiteStore:
         ok: bool,
         error_code: str = '',
         cached_tokens: int = 0,
+        cache_reported: bool = False,
     ) -> None:
         self._conn().execute(
-            'INSERT INTO api_calls(day, ts, session_key, kind, model, in_tokens, out_tokens, cached_tokens, latency_ms, ok, error_code) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO api_calls(day, ts, session_key, kind, model, in_tokens, out_tokens, '
+            'cached_tokens, cache_reported, latency_ms, ok, error_code) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
             (time.strftime('%Y-%m-%d'), int(time.time()), session_key, kind, model,
-             in_tokens, out_tokens, int(cached_tokens or 0), latency_ms, 1 if ok else 0, error_code),
+             in_tokens, out_tokens, int(cached_tokens or 0), 1 if cache_reported else 0,
+             latency_ms, 1 if ok else 0, error_code),
         )
 
     def today_stats(self) -> dict:
@@ -596,6 +749,10 @@ class SQLiteStore:
         `total_tokens`（2026-11-08 新增）：骰主要的是「今天一共花掉多少 token」这一个数，
         以前得自己在「今日用量」里把输入和输出加起来。失败调用的行也算在内——
         上游已经计费了就该算，何况失败的多数根本没有 usage，加不加都是 0。
+
+        `cache_reported_calls`（2026-11-09）：有几次调用的 usage 里**真的带了**缓存字段。
+        为 0 说明这一天的渠道根本没透传，界面会据此显示「未上报」而不是让人以为
+        「缓存优化没生效」。
         """
         day = time.strftime('%Y-%m-%d')
         row = self._conn().execute(
@@ -603,7 +760,8 @@ class SQLiteStore:
             "COALESCE(SUM(CASE WHEN kind = 'active' THEN 1 ELSE 0 END), 0), "
             'COALESCE(SUM(in_tokens), 0), COALESCE(SUM(cached_tokens), 0), '
             'COALESCE(SUM(in_tokens + out_tokens), 0), '
-            'COALESCE(SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END), 0) '
+            'COALESCE(SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END), 0), '
+            'COALESCE(SUM(cache_reported), 0) '
             'FROM api_calls WHERE day=?',
             (day,),
         ).fetchone()
@@ -616,6 +774,7 @@ class SQLiteStore:
             'total_tokens': int(row[5]),
             'ok_calls': int(row[6]),
             'failed_calls': int(row[0]) - int(row[6]),
+            'cache_reported_calls': int(row[7]),
         }
 
     def today_stats_by_kind(self) -> list[dict]:
@@ -689,23 +848,34 @@ class SQLiteStore:
 
     # ==================== 记忆 L0：原始缓冲 ====================
     def buffer_append(self, session_key: str, role: str, content: str,
-                      sender_id: str = '', sender_name: str = '') -> int:
-        """把一条消息追加进缓冲，等提炼器成批消费（不直接进 prompt）。"""
+                      sender_id: str = '', sender_name: str = '', metadata=None) -> int:
+        """追加原文及接入端冻结的证据属性；旧调用继续写空metadata。"""
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError('buffer metadata must be object')
+        encoded = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True, allow_nan=False)
         cur = self._conn().execute(
-            'INSERT INTO memory_buffer(session_key, role, sender_id, sender_name, content, created_at) '
-            'VALUES(?,?,?,?,?,?)',
-            (session_key, role, sender_id, sender_name, str(content or ''), int(time.time())),
+            'INSERT INTO memory_buffer(session_key, role, sender_id, sender_name, content, created_at, metadata) '
+            'VALUES(?,?,?,?,?,?,?)',
+            (session_key, role, sender_id, sender_name, str(content or ''), int(time.time()), encoded),
         )
         return int(cur.lastrowid or 0)
 
     def buffer_fetch(self, session_key: str, after_id: int = 0, limit: int = 200) -> list[dict]:
         rows = self._conn().execute(
-            'SELECT id, role, sender_id, sender_name, content, created_at FROM memory_buffer '
+            'SELECT id, role, sender_id, sender_name, content, created_at, metadata FROM memory_buffer '
             'WHERE session_key=? AND id>? ORDER BY id LIMIT ?',
             (session_key, int(after_id), int(limit)),
         ).fetchall()
-        return [{'id': r[0], 'role': r[1], 'sender_id': r[2], 'sender_name': r[3],
-                 'content': r[4], 'created_at': r[5]} for r in rows]
+        out = []
+        for r in rows:
+            try:
+                metadata = json.loads(r[6] or '{}')
+            except (TypeError, ValueError):
+                metadata = {}
+            out.append({'id': r[0], 'role': r[1], 'sender_id': r[2], 'sender_name': r[3],
+                        'content': r[4], 'created_at': r[5], 'session_key': str(session_key),
+                        'metadata': metadata if isinstance(metadata, dict) else {}})
+        return out
 
     def buffer_pending(self, session_key: str, after_id: int = 0) -> int:
         row = self._conn().execute(
@@ -720,21 +890,33 @@ class SQLiteStore:
         ).fetchone()
         return int(row[0])
 
-    def buffer_trim(self, session_key: str, keep: int = 300) -> None:
-        """清掉已消费的旧缓冲，并给未消费的部分留一个上限。"""
-        conn = self._conn()
-        try:
-            cursor = int(self.get_setting(f'mem.cursor:{session_key}') or 0)
-        except (TypeError, ValueError):
-            cursor = 0
-        if cursor > 0:
-            conn.execute('DELETE FROM memory_buffer WHERE session_key=? AND id<=?', (session_key, cursor))
-        row = conn.execute(
-            'SELECT COALESCE(MAX(id), 0) FROM memory_buffer WHERE session_key=?', (session_key,)
-        ).fetchone()
-        cutoff = int(row[0]) - int(keep)
-        if cutoff > 0:
-            conn.execute('DELETE FROM memory_buffer WHERE session_key=? AND id<=?', (session_key, cutoff))
+    def buffer_trim(self, session_key: str, keep: int = 300, retention_seconds: int = 0) -> None:
+        """只清理已消费且过保留期的行；keep 是单会话积压告警软上限。
+
+        全表自增 ID 的差值不代表本会话条数。未消费行（包括正在分片的行）和
+        保留窗口内的原文优先保留，超量会明确告警，供调用方监控/背压。
+        retention_seconds=0 仍表示消费后立即可删。
+        """
+        with self.transaction() as conn:
+            try:
+                cursor = int(self.get_setting(f'mem.cursor:{session_key}') or 0)
+            except (TypeError, ValueError):
+                cursor = 0
+            if cursor > 0:
+                if retention_seconds > 0:
+                    stale_before = int(time.time()) - int(retention_seconds)
+                    conn.execute(
+                        'DELETE FROM memory_buffer WHERE session_key=? AND id<=? AND created_at<?',
+                        (session_key, cursor, stale_before))
+                else:
+                    conn.execute('DELETE FROM memory_buffer WHERE session_key=? AND id<=?',
+                                 (session_key, cursor))
+            count = conn.execute(
+                'SELECT COUNT(*) FROM memory_buffer WHERE session_key=?', (session_key,)
+            ).fetchone()[0]
+            if count > max(0, int(keep)):
+                logger.warning('记忆缓冲超过单会话软上限，保留未消费/保留期内原文 | %s rows=%d keep=%d',
+                               session_key, count, max(0, int(keep)))
 
     def buffer_last_at(self, session_key: str, after_id: int = 0) -> int:
         """未消费缓冲里最后一条的写入时间（判断「空闲多久了」用）。"""
@@ -914,12 +1096,14 @@ class SQLiteStore:
         把真正切题的那条挤出候选池。关键词只该来自模型给的同义词——
         老数据留空即可，它们靠 `fact` 原文匹配（`facts_matching` 里同时 LIKE fact）。
         """
-        conn = self._conn()
-        cur = conn.execute("UPDATE user_facts SET keywords='' WHERE COALESCE(keywords,'')<>''")
-        # 两个标记都置上：`keywords_cleanup` 是 _init 判重用的，旧名字留着免得老库回头又"回填"一次
-        self.set_setting('facts.keywords_cleanup', '1')
-        self.set_setting('facts.keywords_backfilled', '1')
-        return int(cur.rowcount or 0)
+        with self.transaction() as conn:
+            # 锁内重查：多个初始化者也只清理一次，标记与正文同提交。
+            if self.get_setting('facts.keywords_cleanup') is not None:
+                return 0
+            cur = conn.execute("UPDATE user_facts SET keywords='' WHERE COALESCE(keywords,'')<>''")
+            self.set_setting('facts.keywords_cleanup', '1')
+            self.set_setting('facts.keywords_backfilled', '1')
+            return int(cur.rowcount or 0)
 
     def get_user_impression(self, user_id: str, scope: str = 'group') -> Optional[dict]:
         """获取用户高维印象卡片（支持 scope='group' 与 'private'，隔离提炼）。"""
@@ -934,6 +1118,10 @@ class SQLiteStore:
 
     def set_user_impression(self, user_id: str, summary: str, scope: str = 'group') -> bool:
         """更新用户高维印象卡片（按 scope 隔离群聊与私聊）；**每次真实改动都追加一条历史**。返回是否真的改了。"""
+        with self.transaction():
+            return self._set_user_impression(user_id, summary, scope)
+
+    def _set_user_impression(self, user_id: str, summary: str, scope: str) -> bool:
         text = str(summary or '').strip()
         if not text:
             return False
@@ -952,13 +1140,10 @@ class SQLiteStore:
             'ON CONFLICT(user_id, scope) DO UPDATE SET summary=excluded.summary, updated_at=excluded.updated_at',
             (uid, sc, text, now),
         )
-        try:
-            conn.execute(
-                'INSERT INTO user_impressions_history(user_id, scope, summary, created_at, reason) '
-                'VALUES(?,?,?,?,?)', (uid, sc, text, now, 'create' if not row else 'update'),
-            )
-        except sqlite3.Error:                 # 历史写失败不能拖累主表
-            pass
+        conn.execute(
+            'INSERT INTO user_impressions_history(user_id, scope, summary, created_at, reason) '
+            'VALUES(?,?,?,?,?)', (uid, sc, text, now, 'create' if not row else 'update'),
+        )
         return True
 
     def impression_history(self, user_id: str, scope: Optional[str] = 'group', limit: int = 20) -> list[dict]:
@@ -991,16 +1176,27 @@ class SQLiteStore:
             (int(when or time.time()), int(fact_id)),
         )
 
-    def expire_owned_user_fact(self, fact_id: int, user_id: str) -> Optional[str]:
-        """只失效「这个人自己的、还有效」的一条。返回原文；不是他的或已经失效则不动。"""
-        row = self._conn().execute(
-            'SELECT fact FROM user_facts WHERE id=? AND user_id=? AND valid_to=0',
-            (int(fact_id), str(user_id)),
-        ).fetchone()
-        if not row:
-            return None
-        self.expire_user_fact(fact_id)
-        return str(row[0] or '')
+    def delete_user_fact_by_id(self, fact_id: int, user_id: str,
+                               source_session: str = '') -> bool:
+        """精确删除；旧原文与在途提炼也须失效，其他事实保持原样。"""
+        uid = str(user_id)
+        with self.transaction() as conn:
+            row = conn.execute('SELECT session_key FROM user_facts WHERE id=? AND user_id=?',
+                               (int(fact_id), uid)).fetchone()
+            if not row:
+                return False
+            scope = str(row[0])
+            high = self._buffer_high_watermark()
+            self._advance_forget(scope, uid, high)
+            self.set_setting('memory.forget_epoch', self.forget_epoch() + 1)
+            conn.execute('DELETE FROM user_facts WHERE id=? AND user_id=?', (int(fact_id), uid))
+            conn.execute('DELETE FROM user_facts_archive WHERE fact_id=? AND user_id=?', (int(fact_id), uid))
+            sessions = {scope, str(source_session or scope)} - {'global'}
+            for session in sessions:
+                self._advance_forget(session, uid, high)
+                conn.execute('DELETE FROM memory_buffer WHERE session_key=? AND sender_id=? AND id<=?',
+                             (session, uid, high))
+            return True
 
     def count_user_facts(self, session_key: str, user_id: Optional[str] = None) -> int:
         sql = 'SELECT COUNT(*) FROM user_facts WHERE session_key=? AND valid_to=0'
@@ -1022,24 +1218,104 @@ class SQLiteStore:
         「忘了我」以前只删当前群的，而跨群偏好存在 global 里，于是她换个群还记得你
         （2026-11-03 审查发现）。
         """
-        conn = self._conn()
-        sessions = [session_key]
+        uid = str(user_id)
+        sessions = [str(session_key)]
         if include_global and session_key != 'global':
             sessions.append('global')
         placeholders = ','.join('?' for _ in sessions)
-        row = conn.execute(
-            'SELECT COUNT(*) FROM user_facts WHERE session_key IN (%s) AND user_id=? '
-            'AND valid_to=0' % placeholders,
-            tuple(sessions) + (str(user_id),),
-        ).fetchone()
-        conn.execute(
-            'DELETE FROM user_facts WHERE session_key IN (%s) AND user_id=?' % placeholders,
-            tuple(sessions) + (str(user_id),),
-        )
-        conn.execute('DELETE FROM user_impressions WHERE user_id=?', (str(user_id),))
-        # 「忘了我」要连历史一起清：历史里存的是同一批私人信息，留着等于没忘
-        conn.execute('DELETE FROM user_impressions_history WHERE user_id=?', (str(user_id),))
-        return int(row[0])
+        args = tuple(sessions) + (uid,)
+        with self.transaction() as conn:
+            high = self._buffer_high_watermark()
+            for scope in sessions:
+                self._advance_forget(scope, uid, high)
+            # 印象/关系是用户级共享档案：分别持久化自己的代际。
+            self._advance_forget('impression', uid, high)
+            self._advance_forget('relationship', uid, high)
+            self.set_setting('memory.forget_epoch', self.forget_epoch() + 1)
+            row = conn.execute(
+                'SELECT COUNT(*) FROM user_facts WHERE session_key IN (%s) AND user_id=? '
+                'AND valid_to=0' % placeholders, args).fetchone()
+            conn.execute('DELETE FROM user_facts WHERE session_key IN (%s) AND user_id=?' % placeholders, args)
+            conn.execute('DELETE FROM user_facts_archive WHERE session_key IN (%s) AND user_id=?' % placeholders, args)
+            conn.execute('DELETE FROM memory_buffer WHERE session_key=? AND sender_id=? AND id<=?',
+                         (str(session_key), uid, high))
+            for scope in sessions:
+                conn.execute('DELETE FROM memories WHERE user_key=?', (f'{scope}|u|{uid}',))
+            conn.execute('DELETE FROM user_impressions WHERE user_id=?', (uid,))
+            conn.execute('DELETE FROM user_impressions_history WHERE user_id=?', (uid,))
+            conn.execute('DELETE FROM user_relationship WHERE user_id=?', (uid,))
+            conn.execute('DELETE FROM relationship_log WHERE user_id=?', (uid,))
+            conn.execute('DELETE FROM settings WHERE key=?', ('rel_mild:' + str(session_key),))
+            # 篇章小结（私聊剧情的共同回忆）与沉浸设定卡一样属于这个人，一并清掉
+            for prefix in ('story.recap:', 'story.recap_pending:', 'story.recap_fail:', 'immersion.card:',
+                           'story.ledger:', 'story.branch:', 'story.checkpoints:'):
+                full = prefix + str(session_key) + ':'
+                conn.execute('DELETE FROM settings WHERE substr(key,1,?)=?', (len(full), full))
+            # 旁白的每日次数是按人记的（不是按会话）：忘了我 = 重新开始，次数一并清零
+            conn.execute('DELETE FROM settings WHERE substr(key,1,?)=?',
+                         (len('narrator.count:' + uid + ':'), 'narrator.count:' + uid + ':'))
+            for scope in sessions:
+                if scope != 'global':
+                    self.purge_episode_user(scope, uid, high)
+            return int(row[0])
+
+    def list_episode_records(self, session_key: str, user_id: str, space_id: str = 'chat',
+                             kind: str = 'event', limit: int = 20) -> list[dict]:
+        """受控只读查询，供prompt preview代理开放；不暴露连接或SQL。"""
+        table = {'event': 'memory_events', 'commitment': 'memory_commitments'}.get(kind)
+        if table is None:
+            raise ValueError('episode kind')
+        if not session_key or session_key == 'global' or not user_id or not space_id:
+            return []
+        cur = self._conn().execute(
+            f'SELECT * FROM {table} WHERE session_key=? AND space_id=? AND user_id=? '
+            'ORDER BY updated_at DESC,id DESC LIMIT ?',
+            (str(session_key), str(space_id), str(user_id), max(0, min(100, int(limit)))))
+        names = [col[0] for col in cur.description]
+        rows = [dict(zip(names, row)) for row in cur.fetchall()]
+        for row in rows:
+            proof = self._conn().execute(
+                'SELECT MIN(occurred_at),MAX(occurred_at) FROM memory_episode_evidence '
+                'WHERE kind=? AND entity_id=? AND record_id>0', (kind, row['id'])).fetchone()
+            row['occurred_at'] = proof[0] or row['created_at']
+            row['last_evidence_at'] = proof[1] or row['updated_at']
+        return rows
+
+    def invalidate_episode_derivatives(self, session_key: str, high: int = 0) -> None:
+        """混合纸条缺少参与者出处，删除/纠正后整体丢弃，从新水位重建。"""
+        conn = self._conn()
+        session = str(session_key)
+        conn.execute('DELETE FROM group_summaries WHERE session_key=?', (session,))
+        conn.execute('DELETE FROM self_memories WHERE session_key=?', (session,))
+        conn.execute('DELETE FROM settings WHERE key IN (?,?)',
+                     ('scene:' + session, 'scene.fail_until:' + session))
+        generation = int(self.get_setting('scene.generation:' + session, '0') or 0)
+        self.set_setting('scene.generation:' + session, generation + 1)
+        previous = int(self.get_setting('episode.derivation_watermark:' + session, '0') or 0)
+        self.set_setting('episode.derivation_watermark:' + session, max(previous, int(high)))
+
+    def purge_episode_user(self, session_key: str, user_id: str, high: int = 0) -> int:
+        """调用者持有事务及遗忘版本；物理删除正文/证据，保留最小墓碑。"""
+        conn = self._conn()
+        count = 0
+        for kind, table in (('event', 'memory_events'), ('commitment', 'memory_commitments')):
+            rows = conn.execute(
+                f'SELECT id,space_id FROM {table} WHERE session_key=? AND user_id=?',
+                (str(session_key), str(user_id))).fetchall()
+            for entity_id, space in rows:
+                conn.execute(
+                    'INSERT OR IGNORE INTO memory_episode_tombstones '
+                    '(kind,entity_id,session_key,space_id,user_id,buffer_id,deleted_at) VALUES(?,?,?,?,?,?,?)',
+                    (kind, entity_id, str(session_key), space, str(user_id), int(high), int(time.time())))
+                conn.execute('DELETE FROM memory_episode_evidence WHERE kind=? AND entity_id=?',
+                             (kind, entity_id))
+            conn.execute(f'DELETE FROM {table} WHERE session_key=? AND user_id=?',
+                         (str(session_key), str(user_id)))
+            count += len(rows)
+        conn.execute('DELETE FROM memory_episode_operations WHERE session_key=? AND user_id=?',
+                     (str(session_key), str(user_id)))
+        self.invalidate_episode_derivatives(session_key, high)
+        return count
 
     def migrate_legacy_memories(self) -> int:
         """把旧 memories 表（user_key = session|u|uid）迁进 user_facts，只做一次。"""
@@ -1257,7 +1533,7 @@ class SQLiteStore:
         而提炼按**消息量**算（每 `memory_curate_messages` 条一次）。
         小群一天几十次提炼，配额瞬间见底。
 
-        线上实测（群 9000000044，19 人，配额 40）：
+        线上实测（群 9000000003，19 人，配额 40）：
 
             09-17   提炼 39 + 被动 6 + 主动 21 = 66   ★ 超配额
             09-18   提炼 33 + 被动 0 + 主动 10 = 43   ★ 超配额
@@ -1364,8 +1640,8 @@ class SQLiteStore:
             return 0
         doomed = sorted(killed)
         if doomed:
-            # 先留档再删：淘汰是「从记忆里拿掉」，不是「历史里抹掉」
-            try:
+            # 留档与删除同提交；归档失败须传播到提炼事务，原事实也保留。
+            with self.transaction():
                 now = int(time.time())
                 conn.executemany(
                     'INSERT INTO user_facts_archive(fact_id, session_key, user_id, fact, category, '
@@ -1374,9 +1650,7 @@ class SQLiteStore:
                     'valid_from, hit_count, ?, ? FROM user_facts WHERE id=?',
                     [(now, 'capacity', i) for i in doomed],
                 )
-            except sqlite3.Error:
-                pass                        # 留档失败不能挡住淘汰（否则容量会一直涨）
-            conn.executemany('DELETE FROM user_facts WHERE id=?', [(i,) for i in doomed])
+                conn.executemany('DELETE FROM user_facts WHERE id=?', [(i,) for i in doomed])
         return len(doomed)
 
     def archived_facts(self, session_key: str, user_id: str = '', limit: int = 50) -> list[dict]:
@@ -1398,7 +1672,7 @@ class SQLiteStore:
         私聊提炼只带私聊自身的事实；群聊提炼带本群与 global 事实。
         返回 {user_id: [{'id': int, 'fact': str, 'scope': str}]}。
         """
-        ids = [str(u) for u in (user_ids or []) if str(u).strip()]
+        ids = list(dict.fromkeys(str(u) for u in (user_ids or []) if str(u).strip()))
         if not ids:
             return {}
         marks = ','.join('?' for _ in ids)
@@ -1414,7 +1688,7 @@ class SQLiteStore:
                    'WHERE (session_key=? OR session_key=\'global\') AND valid_to=0 '
                    'AND user_id IN (%s) ORDER BY importance DESC, id DESC' % marks)
             args = tuple([session_key] + ids)
-        rows = self._conn().execute(sql, args).fetchall()
+        rows = self._conn().execute(sql, args)
         out: dict = {}
         for fid, user_id, fact, sk in rows:
             bucket = out.setdefault(str(user_id), [])

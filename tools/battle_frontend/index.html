@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>伊菈 · 星海对决 | 交互试演</title>
+<link rel="stylesheet" href="scene.css">
+<link rel="stylesheet" href="hud.css">
+<canvas></canvas>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="star" viewBox="0 0 40 40"><circle cx="20" cy="20" r="13"/><path d="M20 1 24 16 39 20 24 24 20 39 16 24 1 20 16 16Z" fill="currentColor"/><path d="m8 8 24 24M8 32 32 8"/></symbol>
+<symbol id="menuIcon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="cards" viewBox="0 0 24 24"><rect x="9" y="4" width="11" height="16" rx="2"/><path d="M6 17 2 6l4-1"/></symbol>
+<symbol id="pile" viewBox="0 0 24 24"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+<symbol id="spark" viewBox="0 0 24 24"><path d="M10 4Q10 13 2 13q8 0 8 9 0-9 8-9-8 0-8-9ZM19 2v7m-3-3.5h6"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2c-1 1-2 1-2 3m0 3v.1"/></symbol>
+<symbol id="next" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-14 7 7-7 7"/></symbol>
+<symbol id="again" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></symbol>
+</defs></svg>
+<header><div class="brand"><svg aria-hidden="true"><use href="#star"/></svg><strong>伊菈<span>星海对决</span></strong></div><small>本地试演</small>
+<div id="backs"></div>
+<button id="skin">切换桌面</button><button id="speed">标准演出</button><button id="reset"><svg aria-hidden="true"><use href="#again"/></svg>重置</button><button id="tools" aria-label="更多操作" popovertarget="toolMenu"><svg aria-hidden="true"><use href="#menuIcon"/></svg></button>
+<div id="toolMenu" popover><button id="tryFx"><svg aria-hidden="true"><use href="#spark"/></svg>特效试播</button><button id="mix">声音设置</button><button id="guide"><svg aria-hidden="true"><use href="#help"/></svg>操作说明</button></div></header>
+<aside id="upper"><div class="upperTools"><button id="log"><svg aria-hidden="true"><use href="#book"/></svg>战斗日志</button><div id="enemyPile"></div></div><div id="enemy"></div></aside>
+<main>
+<section aria-label="敌方后线"><div class="lane"></div></section>
+<section aria-label="共享前线"><div class="lane"></div></section>
+<section aria-label="己方后线"><div class="lane"></div></section>
+</main>
+<div id="power"></div>
+<aside id="self"></aside>
+<nav><small id="round"></small><button id="end"><svg aria-hidden="true"><use href="#next"/></svg>结束回合</button></nav>
+<footer><div id="hand"></div></footer>
+<svg id="aim" aria-hidden="true">
+  <path id="curve"/><path id="head" d="M 0 0 L -32 -13 L -24 0 L -32 13 Z"/>
+</svg>
+<div id="tip"></div><div id="detail"></div><div id="show"></div>
+<dialog><button id="close">关闭</button><article></article></dialog>
+<div id="rotate">请横屏体验星海对决</div>
+<div id="effects" aria-hidden="true"></div>
+<script src="fx/vendor/runtime.js"></script>
+<script src="fx/shaders.js"></script>
+<script src="fx/effects.js"></script>
+<script src="fx/board.js"></script>
+<script src="audio.js"></script><script src="art.js"></script><script src="demo.js"></script>
+</html>

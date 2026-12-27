@@ -1,4 +1,4 @@
 # -*- encoding: utf-8 -*-
 """newGeYi OlivOS plugin package."""
 
-from . import main
+from . import main as main

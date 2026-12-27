@@ -41,22 +41,23 @@ def make_msg(seq=9):
     return msg, sent
 
 
-def level_of(req) -> int:
-    """从 system 的**最后一段**判断这次用的是哪一档。"""
-    system = str(req.messages[0]['content'])
-    tail = system[-400:]
-    if '很想开口' in tail:
-        return 2
-    if '大多数群聊消息都不需要你出现' in tail:
-        return 0
-    return 1
-
-
 class ActiveBurstTest(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        case_dir = tempfile.mkdtemp(prefix='geyi_burst_case_')
+        env = patch.dict(os.environ, {'GEYI_DATA_DIR': case_dir})
+        env.start()
+        self.addCleanup(env.stop)
         from newGeYi.runtime.app import Runtime
 
         self.rt = Runtime()
+        self.addCleanup(self.rt.save, None)
+        original_build = self.rt.prompt_builder.build
+        self.requested_level = None
+        def build_at_level(msg, *args, **kwargs):
+            self.requested_level = kwargs.get('active_level', 0)
+            return original_build(msg, *args, **kwargs)
+        self.rt.prompt_builder.build = build_at_level
         self.rt.prompt_builder.set_role_prompt('你是伊菈，一个测试用人设。')
         # 这一组用例断言的是"真的发出去了"，所以必须显式关掉影子模式。
         # 以前它靠插件目录里遗留的 config.json（active_shadow: false）兜着，
@@ -69,7 +70,7 @@ class ActiveBurstTest(unittest.TestCase):
         self.calls = []
         # 档位计数是**全局**的（跨会话共享），所以断言一律看增量，不看绝对值
         gate = self.rt.attention
-        self.before = [(gate.level_samples(l), gate.level_speaks(l)) for l in (0, 1, 2)]
+        self.before = [(gate.level_samples(level), gate.level_speaks(level)) for level in (0, 1, 2)]
 
     def _delta(self, level):
         gate = self.rt.attention
@@ -78,7 +79,8 @@ class ActiveBurstTest(unittest.TestCase):
 
     def _stub(self, speak_at, error_at=None):
         def fake_chat(req, kind='chat', session_key=''):
-            level = level_of(req)
+            level = self.requested_level
+            self.assertIsNotNone(level)
             self.calls.append((kind, level))
             if error_at is not None and len(self.calls) >= error_at:
                 return ModelResult(ok=False, model='stub', error_code='connection_error')

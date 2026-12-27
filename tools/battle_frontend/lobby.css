@@ -1,0 +1,74 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:dark;--line:#8aa6ce40;--gold:#ffdf9e}
+body{margin:0;color:#e9f2ff;font:15px/1.6 "Microsoft YaHei",sans-serif;background:linear-gradient(120deg,#040e20bc,#08193465),url('/preview/board/astral.png') center/cover fixed #08132b}
+header,.row{display:flex;align-items:center;gap:12px}
+header{padding:16px 3vw;background:#051127c9;border-bottom:1px solid var(--line)}
+h1,h2{margin:0;font:600 24px "SimSun",serif;color:var(--gold);letter-spacing:.07em}
+h1{flex:1}h1 span{font-size:.78em;color:#e4edff;border-left:1px solid var(--line);margin-left:.6em;padding-left:.8em}
+section{padding:22px;border:1px solid var(--line);background:linear-gradient(135deg,#102441f5,#06122aef);border-radius:16px;box-shadow:0 16px 50px #01081754}
+#login{width:min(410px,92vw);text-align:center;margin:10vh auto;padding:36px}
+.star{font-size:60px;color:#ffe9bb;line-height:1;text-shadow:0 0 25px #77bfff}
+small{display:block;color:#9aceff;margin:15px 0}
+input,select,button,textarea{font:inherit;color:inherit;padding:.59em .85em;min-width:0;background:#061226aa;border:1px solid var(--line);border-radius:9px}
+button,summary{cursor:pointer;transition:.16s;background:#193559}
+summary{padding:7px 10px;border-radius:8px}
+button:hover:enabled,summary:hover{border-color:var(--gold);filter:brightness(1.19)}
+button:disabled{opacity:.52;cursor:default}
+.gold{background:linear-gradient(105deg,#ffedc4,#dab076);color:#322215;font-weight:bold}
+main{width:95%;max-width:1700px;margin:12px auto 36px;display:grid;grid-template-columns:minmax(310px,1fr) 2fr minmax(208px,.74fr);gap:16px;align-items:start}
+.row{margin-bottom:14px;flex-wrap:wrap}
+.row input,.row select{flex:1;width:90px}
+#stats{font-weight:bold;color:var(--gold);font-size:14px}
+#issues{font-size:13px;color:#ffa99b;max-height:92px;overflow:auto}
+#stack{max-height:48vh;overflow:auto;margin:14px 0}
+#stack div{display:flex;align-items:center;gap:7px;border-top:1px solid var(--line);padding:6px 0}
+#stack span{flex:1;font-size:14px}
+#stack button{padding:1px 9px}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px;max-height:68vh;overflow:auto;padding-right:4px}
+#cards button{padding:0 0 6px;overflow:hidden;font-size:13px;background:#0c1a31}
+#cards img{width:100%;aspect-ratio:4/4.5;object-fit:cover;display:block;margin-bottom:6px}
+#cards span{display:block;color:#a6d9fc;font-size:12px}
+#cards b{display:block;color:#eed097;font-size:12px;font-weight:400}
+p,#account{font-size:14px;color:#b5cbe6}
+#friends :is(input,button),form>*,textarea{display:block;width:100%;margin:12px 0}
+#friends small{margin-top:0}
+hr{border:none;border-top:1px solid var(--line);margin:24px 0}
+#number{font:600 20px/2 monospace;letter-spacing:.12em;color:var(--gold)}
+.hint{margin:30px 0 0;color:#96aecb;font-size:13px}
+#message{text-align:center;min-height:28px;color:#ffdea3;font-size:14px}
+@media(max-width:1100px){main{grid-template-columns:1fr 1.4fr}#friends{grid-column:1/-1;grid-row:1}#friends :is(input,button){display:inline-block;width:auto;margin:6px}#friends :is(small,hr,p){display:none}#friends h2{font-size:19px}}
+@media(max-width:700px){main{display:flex;flex-direction:column}main section{width:100%}#friends{order:-1}header{flex-wrap:wrap}h1{font-size:18px}#account{font-size:12px}#cards{grid-template-columns:repeat(3,1fr)}section{padding:14px}}
+#pair{width:min(430px,94vw);background:#0b1c34;color:#e5f1ff;border:1px solid #7693bb80;border-radius:18px;padding:24px}
+#pair::backdrop{background:#010a19cd}
+#pair p{margin:16px 0 2px}
+#pair strong{font:600 19px/1.5 Consolas,monospace;color:#ffe1a3;overflow-wrap:anywhere}
+#pairCode{letter-spacing:.07em;user-select:all}
+
+#kind{width:100%;margin-top:8px}
+#choose>label{display:block;color:#abd4ff;font-size:13px;margin-top:18px}
+#conditions:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+#conditions label{font-size:13px;color:#c6def8}
+#conditions input[type=number]{margin:4px 0;padding:6px}
+#conditions input[type=checkbox]{display:inline;width:auto;margin:0 6px 0 0;accent-color:#e4bc7c}
+#spectate{background:transparent;color:#badcff}
+#recordsMode{margin:8px 0}
+#friends .hint{font-size:12px;margin-top:18px}
+#friends #modeHelp{margin:10px 0;font-size:13px}
+#waiting #number{white-space:normal;overflow-wrap:anywhere}
+
+
+#soundPanel{background:#0b1c36;color:#edf2ff;border:1px solid #866e49;border-radius:16px;padding:24px;width:min(410px,90vw)}
+#soundPanel::backdrop{background:#020b1dbc}
+#soundPanel form{float:right}
+#mixing label{display:grid;grid-template-columns:5em 1fr 2em;align-items:center;margin:1.2em 0;gap:.5em}
+#mixing input{accent-color:#e6c18a;max-width:95%;min-width:0}
+#mixing output{color:#ffdc91;text-align:right}
+#mixing p{color:#b4cee7}
+#soundPanel .auditions{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+#soundPanel .auditions select{width:100%;min-width:0}
+#soundPanel{max-height:92dvh;overflow:auto}
+#soundPanel #mixing>button{margin:8px 8px 0 0}
+#soundPanel form{margin:0;float:none;position:absolute;right:24px;top:15px}
+#soundPanel #mixing>input[hidden]{display:none}
+#soundPanel #mixing label{margin:1em 0;grid-template-columns:5em 1fr 2em}

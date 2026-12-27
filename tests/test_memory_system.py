@@ -2,7 +2,6 @@
 import os
 import shutil
 import tempfile
-import time
 import unittest
 
 # ⚠️ 必须在 import newGeYi 之前：包初始化会执行 main.py 里的 Runtime()，
@@ -99,7 +98,6 @@ class MemorySystemTest(unittest.TestCase):
     # 3. 话题相关度对检索排序的加权
     def test_relevance_boosts_ranking(self):
         msg = self._make_msg(text='我想买点猫罐头')
-        now = time.time()
         # 插入两条事实：一条平时更常用（命中多、更新），但跟猫无关；另一条跟猫直接相关但很少用
         self.store.add_user_fact(msg.session.as_text(), '10001', '是一名资深程序员', importance=0.8)
         self.store.add_user_fact(msg.session.as_text(), '10001', '家里养了两只布偶猫', importance=0.5)
@@ -405,7 +403,7 @@ class MemorySystemTest(unittest.TestCase):
         handler = CommandRouter(runtime_mock)
 
         empty_res = handler._cmd_view_my_memory(msg)
-        self.assertIn('一片空白', empty_res)
+        self.assertIn('关于你的那一页还是空的呢', empty_res)
 
         # 写入印象和事实后
         self.store.set_user_impression('10001', '经常在群里活跃的热心老朋友')
@@ -458,7 +456,7 @@ class MemorySystemTest(unittest.TestCase):
 
         several = handler._cmd_forget_numbered(msg, '1 1 9')
         self.assertIn('小猫叫米粒', several)
-        self.assertIn('对不上：9', several)
+        self.assertIn('对不上呢：9', several)
         self.assertEqual(self.store.list_user_facts(sk, '10001', limit=10), [])
 
         chat = self._make_msg(text='伊菈忘记告诉你了', sender_id='10001')
@@ -575,6 +573,46 @@ class MemorySystemTest(unittest.TestCase):
         grp_two_way = repo.build_block(grp_msg)
         self.assertIn('私聊印象卡片', grp_two_way)
         self.assertIn('私聊说讨厌胡萝卜', grp_two_way)
+
+
+class SummaryTrimTest(unittest.TestCase):
+    """L1 摘要表必须有上限。
+
+    2026-11-10：`SQLiteStore.trim_group_summaries()` 早就写好了，但**全仓库从没调用**
+    ——线上大群的 `group_summaries` 涨到 1800+ 条（实际只会注入最近 3~6 条）。
+    现在提炼器写完摘要顺手裁一次，这里钉住"确实裁了"和"默认上限够用"。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='geyi_summary_trim_')
+        self.store = SQLiteStore(os.path.join(self.tmp, 'trim.sqlite3'))
+        self.session = 'h:qq:onebot:group:-:123456'
+
+    def tearDown(self):
+        try:
+            self.store.close()
+        except Exception:  # noqa: BLE001
+            pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _curator(self, keep):
+        return MemoryCurator({'assistant_name': '歌伊', 'memory_summary_keep': keep},
+                             self.store, None)
+
+    def test_keeps_only_configured_amount(self):
+        cur = self._curator(2)
+        for i in range(5):
+            cur._store_results(self.session, {'group_summary': '第 %d 件公共事件' % i},
+                               set(), i + 1)
+        rows = self.store.recent_group_summaries(self.session, limit=50)
+        self.assertEqual(len(rows), 2, '旧摘要没有被裁掉')
+        self.assertIn('第 4 件', rows[-1]['content'], '裁掉的应当是最旧的，保留最新的')
+
+    def test_default_keep_does_not_truncate_normal_volume(self):
+        cur = self._curator(200)
+        for i in range(3):
+            cur._store_results(self.session, {'group_summary': '小事 %d' % i}, set(), i + 1)
+        self.assertEqual(len(self.store.recent_group_summaries(self.session, limit=50)), 3)
 
 
 if __name__ == '__main__':

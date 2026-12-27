@@ -3,7 +3,7 @@
 
 背景（2026-10-31 实测）：同一个前缀连发两次，
 - 智谱 glm-5.3-flash：第二次 `prompt_tokens_details.cached_tokens = 3136/3143`（自动缓存生效）
-- ginka 的 gemini-3.8-flash：usage 里连字段都没有（透传丢了，等于拿不到折扣）
+- relay 的 gemini-3.8-flash：usage 里连字段都没有（透传丢了，等于拿不到折扣）
 
 也就是说「缓存有没有命中」只能靠记录 usage 观察，不能靠猜；
 而观察的前提是解析得对，所以这里把三种方言都钉住。
@@ -42,7 +42,7 @@ class CachedTokensTest(unittest.TestCase):
     def test_no_cache_fields(self):
         """渠道不透传缓存字段时必须是 0，不能抛异常、也不能瞎报。"""
         for usage in (
-            {'prompt_tokens': 3745, 'completion_tokens': 141},   # ginka 的 gemini 实测就长这样
+            {'prompt_tokens': 3745, 'completion_tokens': 141},   # relay 的 gemini 实测就长这样
             {'prompt_tokens_details': None},
             {'prompt_tokens_details': {'cached_tokens': 0}},
             {},

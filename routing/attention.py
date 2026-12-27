@@ -116,7 +116,7 @@ class CyclePlan:
         return len(self.levels)
 
     def text(self) -> str:
-        return 'L%s%s' % ('→'.join(str(l) for l in self.levels),
+        return 'L%s%s' % ('→'.join(str(level) for level in self.levels),
                           '（暴击起手）' if self.crit else '')
 
 
@@ -461,7 +461,7 @@ class AttentionGate:
                 start = levels[2]
         return CyclePlan(
             start_level=start,
-            levels=tuple(l for l in levels if l >= start),
+            levels=tuple(level for level in levels if level >= start),
             drought=drought,
             crit=bool(crit),
             deficit=round(self.deficit(session_key), 3),
@@ -877,7 +877,7 @@ class AttentionGate:
             % (rate['target_per_100'], rate['conv'], rate['gain'], rate['required'],
                rate['deficit'], rate['drought']),
             '升级档位: %s | L0 %.2f(%d) / L1 %.2f(%d) / L2 %.2f(%d)'
-            % ('→'.join('L%d' % l for l in rate['levels']),
+            % ('→'.join('L%d' % level for level in rate['levels']),
                self.level_accept(0), self.level_samples(0),
                self.level_accept(1), self.level_samples(1),
                self.level_accept(2), self.level_samples(2)),

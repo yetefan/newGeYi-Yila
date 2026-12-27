@@ -5,7 +5,6 @@ Can run while the bot is online: JSON is read-only; synthetic books live in temp
 from pathlib import Path
 import importlib.util
 import json
-import os
 import tempfile
 import unittest
 

@@ -4,7 +4,6 @@ import tempfile
 os.environ.setdefault('GEYI_DATA_DIR', tempfile.mkdtemp(prefix='yila_features_'))
 import threading
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from newGeYi.runtime.private_gate import PrivateGate
@@ -88,7 +87,10 @@ class PriorityTest(unittest.TestCase):
 
     def test_inflight_evaluation_yields_without_waiting_for_http(self):
         pool = ActiveRequests(limit=1)
-        entered = threading.Event(); release = threading.Event(); urgent = threading.Event(); finished = threading.Event()
+        entered = threading.Event()
+        release = threading.Event()
+        urgent = threading.Event()
+        finished = threading.Event()
         output = []
         def model():
             entered.set()
@@ -107,7 +109,9 @@ class PriorityTest(unittest.TestCase):
             self.assertIsNone(pool.call('group-a', lambda: 'duplicate', lambda: False))
             self.assertIsNone(pool.call('group-b', lambda: 'over limit', lambda: False))
         finally:
-            release.set(); worker.join(2); pool.shutdown()
+            release.set()
+            worker.join(2)
+            pool.shutdown()
 
 class TopicTest(unittest.TestCase):
     def test_repeated_topic_is_reduced_and_new_topic_gets_small_boost(self):
@@ -140,7 +144,8 @@ class CancelledGatewayTest(unittest.TestCase):
         from newGeYi.tests.test_gateway_failover import build
         from newGeYi.models import ModelRequest
         gw, store, session, notes = build()
-        event = threading.Event(); event.set()
+        event = threading.Event()
+        event.set()
         result = gw.chat(ModelRequest(messages=[], model='x', cancel_event=event), kind='active')
         self.assertEqual(result.error_code, 'cancelled')
         self.assertEqual(session.posts, [])
@@ -165,4 +170,5 @@ class CancelledGatewayTest(unittest.TestCase):
         self.assertEqual(gw._hold_name, '')
         self.assertEqual(store.api_calls, [])
 
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

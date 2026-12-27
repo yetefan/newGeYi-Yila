@@ -113,13 +113,13 @@ class StatusLineTest(unittest.TestCase):
         self.assertIn('754,618', line, '合计必须出现且带千分位')
         self.assertIn('704,017', line)
         self.assertIn('50,601', line)
-        self.assertTrue(line.startswith('今日 token: 754,618'), '合计要排最前面')
+        self.assertTrue(line.startswith('今天用的量: 754,618'), '合计要排最前面')
 
     def test_status_token_line_handles_empty_day(self):
         """零点刚过、库里还没有任何行时不能除零：命中率显示 0%，不是异常。"""
         from newGeYi.routing.commands import CommandRouter
         line = CommandRouter._token_line(None, {})
-        self.assertIn('今日 token: 0', line)
+        self.assertIn('今天用的量: 0', line)
         self.assertIn('0%', line)
 
 

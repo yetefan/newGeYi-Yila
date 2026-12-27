@@ -11,6 +11,9 @@ venv/
 # 本地真实配置（含 API Key / QQ 号），仓库里只放 config.example.json
 config.json
 config.json.local
+config.json.*
+*.bak-*
+*.broken-*
 *.local
 .env
 .env.*
@@ -33,3 +36,30 @@ emote-cache/
 *.sublime-workspace
 .DS_Store
 Thumbs.db
+
+# 私有资源、部署数据和本地验收记录
+/cards/assets/
+/cards/manual_champions.py
+/press/*.png
+/press/*.jpg
+/press/*.webp
+/press/*.ttf
+/docs/panel-preview/
+/docs/卡牌战斗重置进度.md
+/docs/重构进度V2.md
+/docs/伊菈出版社开发记录.md
+/tools/battle_frontend/music/
+/tools/battle_frontend/astral.png
+/tools/battle_frontend/平衡候选.json
+/tools/battle_frontend/fx/vendor/runtime.js
+frozen-rules.json
+*.sqlite*
+*.db-*
+*.pem
+*.pfx
+*.key
+*.zip
+*.7z
+*.tar.gz
+backup/
+backups/
