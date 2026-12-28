@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import json
 import re
 
-BUSINESS = frozenset(('press', 'cards', 'daily', 'shrimp', 'life'))
+BUSINESS = frozenset(('press', 'cards', 'daily', 'shrimp', 'life', 'comics'))
 
 
 @dataclass(frozen=True)

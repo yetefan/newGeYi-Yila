@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>伊菈 · ILDA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="portal.css">
+  <link rel="stylesheet" href="edition.css">
+  <script defer src="harbor.js"></script>
+</head>
+<body id="top">
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="#top" aria-label="伊菈总站">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="25" fill="none" stroke="currentColor"/>
+          <path fill="currentColor" d="M37 12a20.8 20.8 0 1 0 15 27A18.7 18.7 0 0 1 37 12"/>
+          <path fill="#fff6e3" d="M39 13Q40 26 52 28Q40 29 39 42Q37 29 26 28Q37 26 39 13M54 5l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+          <ellipse cx="32" cy="34" rx="33" ry="9" transform="rotate(-32 32 34)" fill="none" stroke="currentColor"/>
+        </svg>
+        <span lang="en">ILDA</span>
+      </a>
+      <nav aria-label="直达分站">
+        <a href="#top" aria-current="page">总站</a>
+        <a href="chat/index.html">聊天机器人</a>
+        <a href="dice/index.html">跑团骰娘</a>
+        <a href="press/index.html">出版社</a>
+        <a href="stats/index.html">统计社</a>
+        <a href="cards/index.html">卡牌社</a>
+        <a href="comics/index.html">漫画社</a>
+      </nav>
+      <a class="jump" href="#sites">分站导航 ↓</a>
+    </div>
+  </header>
+  <main>
+    <div class="hero harbor">
+      <img class="horizon" src="art/ilda.jpg" width="1344" height="768" fetchpriority="high" alt="暮色中的伊菈在阳台上回眸，纸飞机飞过亮起灯火的海港">
+      <div class="wrap welcome">
+        <span class="imprint" lang="en">Letters from the harbor</span>
+        <h1>欢迎来到伊菈</h1>
+        <p>海风把一架纸飞机吹进了窗。展开来，里面写着你和朋友昨晚讲的笑话。</p>
+        <p>等到天亮，它也许会登上头版，也许会变成下一场冒险的开头。想去看看它最后落在哪儿吗？</p>
+        <div class="invitation">
+        <a class="explore" href="#sites">逛逛分站
+          <svg viewBox="0 0 20 24" aria-hidden="true"><path d="M10 1v21m-7-8 7 8 7-8" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
+        </a>
+        <a class="read-letter" href="#letter"><svg aria-hidden="true" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="1.45"><rect x="1" y="1" width="22" height="16" rx="1"/><path d="M1 2l11 8 11-8M1 17l8-9m14 9-8-9"/></svg>拆开伊菈的来信</a>
+        <a class="bulletin-link" href="#updates">更新日志 <span aria-hidden="true">↓</span></a>
+        </div>
+      </div>
+    </div>
+    <section class="wrap directory" id="sites" aria-labelledby="heading">
+      <h2 id="heading">分站导航<span lang="en">DIRECTORY</span></h2>
+      <p class="deck">沿着海边的长街走，六扇门各有去处。挑一张喜欢的风景，就能找到那里的故事、玩法和常用指令。</p>
+      <div class="routes">
+        <a href="chat/index.html" class="chat">
+          <img src="art/chat.jpg" alt="伊菈与飞过海湾的纸飞机">
+          <div class="words">
+            <span class="route-label" lang="en">01　/　Conversation</span>
+            <h3>聊天机器人</h3>
+            <p>告诉伊菈你喜欢的称呼，聊聊最近在看的故事。下次见面，还可以翻翻你们的共同经历和约定。</p>
+          </div>
+        </a>
+        <a href="dice/index.html" class="dice">
+          <img src="art/dice.jpg" alt="林间地图上的翡翠骰子">
+          <div class="words">
+            <span class="route-label" lang="en">02　/　Tabletop</span>
+            <h3>跑团骰娘</h3>
+            <p>书房里藏着线索，侦查能过吗？从掷出第一枚百面骰开始，学会记录技能、做检定和保存日志。</p>
+          </div>
+        </a>
+        <a href="press/index.html" class="press">
+          <img src="art/press.jpg" alt="伊菈在书房灯下写稿">
+          <div class="words">
+            <span class="route-label" lang="en">03　/　Publishing</span>
+            <h3>伊菈出版社</h3>
+            <p>给群主写一道圣旨，把昨晚的争论写成新闻。从 112 种文体里挑一种，也可以去目录里读篇小说。</p>
+          </div>
+        </a>
+        <a href="stats/index.html" class="stats">
+          <img src="art/stats.jpg" alt="日落时的天文钟楼">
+          <div class="words">
+            <span class="route-label" lang="en">04　/　Observatory</span>
+            <h3>统计社</h3>
+            <p>今天谁是斗图冠军？傍晚六点的群聊日报里有答案。这里还可以查到各个榜单的指令，回顾自己最近七天的活跃情况。</p>
+          </div>
+        </a>
+        <a href="cards/index.html" class="cards">
+          <img src="art/cards.jpg" alt="伊菈在城堡前亮出手中的星纹卡牌">
+          <div class="words">
+            <span class="route-label" lang="en">05　/　Star Duel</span>
+            <h3>卡牌社</h3>
+            <p>在聊天里发现新卡，和朋友交换收藏。想用手里的卡打场对战，就从选一张场地开始，学会组卡、抢占前线和反制。</p>
+          </div>
+        </a>
+        <a href="comics/index.html" class="comics">
+          <img src="art/paper2.jpg" alt="金色纸船驶进弯月形的港口">
+          <div class="words">
+            <span class="route-label" lang="en">06　/　Comic Studio</span>
+            <h3>漫画社</h3>
+            <p>给伊菈一句开场白，看看它会变成怎样的分镜。先翻两页《寄往月港的纸船》，再写下你想画的故事。</p>
+          </div>
+        </a>
+      </div>
+    </section>
+    <div class="letter-band">
+      <section class="spread wrap letter" id="letter" aria-labelledby="salutation">
+        <figure class="print">
+          <div class="mount"><img src="art/letter.jpg" width="1216" height="832" alt="伊菈坐在面向大海的窗边，读着一封盖有红色火漆的信"></div>
+          <figcaption>海边的窗台　·　傍晚六点一刻</figcaption>
+        </figure>
+        <div class="prose">
+          <span class="imprint" lang="en">A letter to you</span>
+          <h2 id="salutation">给第一次来这里的你</h2>
+          <p>见字如晤。写这封信的时候，港口正亮起第一盏灯。隔壁印刷间的猫又来踩我的信纸了，如果你在页角看见一小团梅花印，就当是它也跟你打了招呼。</p>
+          <p>我很喜欢群里那些只热闹了几分钟的小事。比方说，有人认真问过，猫要是当了主编，报纸会不会每天都带鱼腥味？大家为此争了半天，最后连报头都画好了。</p>
+          <p>后来我们给这些小事腾了几个房间。想聊的、想写的、想和朋友一起玩的，都能在这条街上找到。你可以从任意一扇门进去，也可以先在窗边坐一会儿。</p>
+          <div class="sign">
+            <svg class="paw" viewBox="0 0 42 39" fill="currentColor" role="img" aria-label="橘猫留在信上的梅花爪印">
+              <ellipse cx="6" cy="16" rx="4.3" ry="6.4" transform="rotate(-24 6 16)"/>
+              <ellipse cx="15" cy="8" rx="4.5" ry="6.8" transform="rotate(-9 15 8)"/>
+              <ellipse cx="27" cy="8" rx="4.6" ry="6.8" transform="rotate(12 27 8)"/>
+              <ellipse cx="36" cy="16" rx="4.1" ry="6.3" transform="rotate(23 36 16)"/>
+              <path d="M21 17c-5 0-7 5-11 9-5 5-2 11 4 10 5-1 6-3 13 0 7 2 11-5 5-11-3-4-6-8-11-8"/>
+            </svg>
+            茶还热着。<em>伊菈</em>
+          </div>
+
+        </div>
+      </section>
+    </div>
+    <section class="wrap almanac" id="album" aria-labelledby="day">
+      <h2 id="day">海港的一天<span lang="en">PORT DIARY</span></h2>
+      <p class="deck">从第一杯早茶到星穹亮灯，伊菈画下了六个时刻。点一点下面的时间，翻看那一页手记。</p>
+      <div class="hours" hidden role="group" aria-label="按时间翻阅手记"><button type="button" aria-controls="moment1" aria-pressed="true"><b>08:10</b><span>海边茶座</span></button><button type="button" aria-controls="moment2" aria-pressed="false"><b>11:20</b><span>林间书库</span></button><button type="button" aria-controls="moment3" aria-pressed="false"><b>15:45</b><span>印刷间</span></button><button type="button" aria-controls="moment4" aria-pressed="false"><b>17:00</b><span>画室</span></button><button type="button" aria-controls="moment5" aria-pressed="false"><b>18:00</b><span>钟楼</span></button><button type="button" aria-controls="moment6" aria-pressed="false"><b>20:05</b><span>牌桌</span></button></div>
+      <div aria-live="polite" aria-atomic="true">
+        <article class="moment" id="moment1">
+          <img width="1344" height="768" src="art/teatime.jpg" alt="海边的遮阳伞下，桌上摆着两杯茶和一块柠檬蛋糕">
+          <div>
+            <div class="moment-no"><span>01 / 06</span>聊天机器人</div>
+            <h3>留给你的另一杯茶</h3>
+            <p>今天早上，店主照例端来两杯茶。我告诉他，今天要来的朋友还没告诉我名字。他说，那就让人家自己给杯子取个名字吧。</p><p>想了半天，我把自己的那杯叫作「再睡五分钟」。你呢？等你想到一个满意的称呼，记得说给我听。</p>
+            <a class="ink-link" href="chat/index.html#feature">从一句问候开始<span aria-hidden="true"> →</span></a>
+          </div>
+        </article>
+        <article class="moment" id="moment2">
+          <img width="1344" height="768" src="art/key.jpg" alt="林中的地图上压着一把铜钥匙，一旁有一枚翠绿的骰子">
+          <div>
+            <div class="moment-no"><span>02 / 06</span>跑团骰娘</div>
+            <h3>地图上没有画门</h3>
+            <p>地图铺到桌上时，大家都在找那座失踪的钟楼。只有你注意到，有一条河在纸的正中央拐了个直角，沿着一把黄铜钥匙的轮廓继续向北。</p><p>主持人停下来，等你决定接下来做什么。沿河去找锁孔，还是举起地图，对着太阳看看背面？</p>
+            <a class="ink-link" href="dice/index.html#feature">跟着线索进书库<span aria-hidden="true"> →</span></a>
+          </div>
+        </article>
+        <article class="moment" id="moment3">
+          <img width="1344" height="768" src="art/pressroom.jpg" alt="午后的阳光穿过拱窗，照亮印刷机和飞起的书页">
+          <div>
+            <div class="moment-no"><span>03 / 06</span>伊菈出版社</div>
+            <h3>头版给一只猫留了白</h3>
+            <p>工人把今天最后一版送进机器前，发现主编还睡在头稿上。编辑们小声讨论了十分钟，决定连猫带稿一起挪到窗前。</p><p>那天报纸的头版有一块猫形的空白。有人在里面填了首诗，也有人沿着轮廓把它剪了下来，夹进随身的书里。</p>
+            <a class="ink-link" href="press/index.html#feature">翻一翻文体目录<span aria-hidden="true"> →</span></a>
+          </div>
+        </article>
+        <article class="moment comic-moment" id="moment4">
+          <img src="art/paper2.jpg" alt="纸船汇向发亮的月牙码头">
+          <div>
+            <div class="moment-no"><span>04 / 06</span>漫画社</div>
+            <h3>寄信请往月亮那边走</h3>
+            <p>五点，画室把今天的聊天摊开。有人只说了一句「月亮好像一艘船」。画到第二格，伊菈却把船划掉了。</p><p>她拿金色的笔，在月牙旁边加了一小截栈桥。这样，所有忘记写收件人的纸船，都有地方靠岸了。</p>
+            <a class="ink-link" href="comics/index.html#reading">翻开这本小漫画<span aria-hidden="true"> →</span></a>
+          </div>
+        </article>
+        <article class="moment" id="moment5">
+          <img width="1344" height="768" src="art/stats.jpg" alt="夕阳照亮钟楼和屋顶">
+          <div>
+            <div class="moment-no"><span>05 / 06</span>统计社</div>
+            <h3>只差一分钟的两张照片</h3>
+            <p>橘猫主编打了个哈欠。第一张照片里它刚张开嘴，第二张里已经趴在了印章上。</p><p>六点拿到日报，怎么只有第一张？原来第二张刚好在五点半发出来，它已经坐上了明天的头版。</p>
+            <a class="ink-link" href="stats/index.html#feature">看看日报在哪一分钟翻页<span aria-hidden="true"> →</span></a>
+          </div>
+        </article>
+        <article class="moment" id="moment6">
+          <img width="1344" height="768" src="art/arena.jpg" alt="银河下的圆形大厅，金色星仪悬在蓝色棋盘上方">
+          <div>
+            <div class="moment-no"><span>06 / 06</span>卡牌社</div>
+            <h3>约在第一颗星升起时</h3>
+            <p>大厅的穹顶缓缓打开。光落到深蓝的桌面，像有人把整个星空摊开，邀请你在里面选一块地方安家。</p><p>对面的朋友切好了牌，忽然又把手伸过来。原来他还记得，上次说好要把多出来的那张卡留给你。</p>
+            <a class="ink-link" href="cards/index.html#feature">看看对局怎样开始<span aria-hidden="true"> →</span></a>
+          </div>
+        </article>
+      </div>
+    </section>
+    <div class="wrap"><div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div></div>
+    <section class="wrap paths" id="paths" aria-labelledby="trails">
+      <h2 id="trails">从一件小事开始<span lang="en">FIRST STEPS</span></h2>
+      <p class="deck">还没决定先去哪里？看看哪件事最像你们今天的群聊，沿着下面的小路走两站。</p>
+      <div class="path-list">
+        <article>
+          <span class="number">01</span>
+          <h3>把今天的群聊写成明天的新闻</h3>
+          <p>先和伊菈聊聊「如果橘猫当了主编，第一条社规是什么」。有了满意的点子，去出版社挑一种文体。用同一个题目写新闻和圣旨，看看开头差多少。</p>
+          <div><a href="chat/index.html#feature">找个话题</a><a href="press/index.html#feature">选文体</a></div>
+        </article>
+        <article>
+          <span class="number">02</span>
+          <h3>朋友约了一局，先问要带哪种卡</h3>
+          <p>要进书房搜线索，就带上写好侦查值的人物卡，请骰娘帮忙检定。要争夺前线，就打开卡牌社，看看卡组里的场地和主阵营是否合规。</p>
+          <div><a href="dice/index.html#guide">试一次检定</a><a href="cards/index.html#feature">核对卡组</a></div>
+        </article>
+        <article>
+          <span class="number">03</span>
+          <h3>错过了昨晚的热闹</h3>
+          <p>日报送到，想知道谁聊得最多，先查上一期的消息榜。听说昨晚还有人写了篇小说？用标题里记得的两个字，到出版社搜一搜。</p>
+          <div><a href="stats/index.html#feature">看日报换期</a><a href="press/index.html#commands">查找作品</a></div>
+        </article>
+      </div>
+    </section>
+    <section class="wrap gazette" id="updates" aria-labelledby="gazette-title">
+      <h2 id="gazette-title">更新日志<span lang="en">HARBOR GAZETTE</span></h2>
+      <div class="front-page">
+        <div class="column-art">
+          <img src="art/presscat.jpg" width="1216" height="832" alt="橘猫主编伏在稿子上，旁边是一封还没拆的信">
+          <div class="issue"><span>海港小报</span><span lang="en">Nº 01</span></div>
+        </div>
+        <article>
+          <div class="dateline"><time datetime="2026-12-29">2026.12.29</time>总站手记</div>
+          <h3>画室的灯，在五点亮起来</h3>
+          <p>新邻居送来第一本样书。封面上只有一座灯塔，翻过两页，港里却停满了发光的小船。橘猫主编看了半天，在校样上按下一枚爪印。</p>
+          <p>这期附上漫画社的投稿笺、统计社的新时刻表和卡牌社的碎片试算。点下面的标题就能翻到各站小报，试算和试读都可以留在这里慢慢玩。</p>
+          <div class="byline">伊菈　记于印刷间</div>
+        </article>
+      </div>
+      <div class="issue-index" aria-label="六个分站的更新日志">
+        <a href="comics/index.html#history"><span>漫画社</span><strong>灯塔寄出的纸船，谁来收信？</strong><small>看完样刊，写下第一份投稿，再给故事续上一话。</small></a>
+        <a href="chat/index.html#history"><span>聊天机器人</span><strong>你想让我怎么称呼你？</strong><small>从小星这个名字说起，翻翻同一个群里的共同经历和待确认的约定。</small></a>
+        <a href="dice/index.html#history"><span>跑团骰娘</span><strong>散团后，那盏灯留给谁？</strong><small>先找对人物卡，再试一次临时检定。休息时暂停记录，散场后在骰娘本机留档。</small></a>
+        <a href="press/index.html#history"><span>伊菈出版社</span><strong>只记得委托人的名字，怎么找回一本书？</strong><small>从委托人昵称翻到作品编号，再单独取回错过的第二页。</small></a>
+        <a href="stats/index.html#history"><span>统计社</span><strong>只差一分钟，怎么上了两期日报？</strong><small>对照 17:29 和 17:30 的两张照片，再顺着一周的曲线回看那晚的热闹。</small></a>
+        <a href="cards/index.html#updates"><span>卡牌社</span><strong>抽到重复卡，要送人还是换碎片？</strong><small>算算多余的卡能换几抽，再看看哪些收藏会自动保留。</small></a>
+      </div>
+      <div class="despatches">
+        <article>
+          <div class="dateline"><time datetime="2026-12-29">2026.12.29</time>新站</div>
+          <h3>长街上的第六扇门</h3>
+          <p>漫画社有了自己的书架。手记新添了五点的画室，傍晚六点再去钟楼拿一份日报，晚些时候正好赴牌桌上的约。</p>
+        </article>
+        <article>
+          <div class="dateline"><time datetime="2026-12-28">2026.12.28</time>插画</div>
+          <h3>从早茶翻到午夜</h3>
+          <p>海港多了十二张插画。沿着时间轴翻阅五篇手记，你会在茶座遇到一架纸飞机，在林中捡到铜钥匙，最后看见流星划过钟楼。</p>
+          <a class="ink-link" href="#album">去看海港的一天 <span aria-hidden="true">↑</span></a>
+        </article>
+        <article>
+          <div class="dateline"><time datetime="2026-12-28">2026.12.28</time>导览</div>
+          <h3>带着一个问题逛两站</h3>
+          <p>「朋友叫我带张卡来，到底是哪一种卡？」三条小路把不同分站串在一起。点文末的两个入口，分别查看调查员的检定和牌桌上的组卡方法。</p>
+          <a class="ink-link" href="#paths">从一件小事开始 <span aria-hidden="true">↑</span></a>
+        </article>
+      </div>
+    </section>
+    <section class="wrap home-faq" id="help" aria-labelledby="help-title">
+      <h2 id="help-title">第一次来<span lang="en">FAQ</span></h2>
+      <details><summary>总站和分站各能做什么？</summary><p>总站帮你找入口。点一张封面就能看到对应分站的操作步骤、指令示例和常见问题。可以从页头直接换站，点左上角的 ILDA 就能回到这里。</p></details>
+      <details><summary>指令要发在哪里？</summary><p>复制分站里的示例，换掉名字、编号等内容，再到对应的 QQ 群发送。聊天、投稿和日报指令在有伊菈的群里用。以英文句点开头的跑团指令要发给独立的 OlivaDice 骰娘。</p></details>
+      <details><summary>没加机器人也可以看吗？</summary><p>可以。各站指南、文体列表和组卡说明都能直接阅读。这里不显示真实群聊、账号、个人收藏或战绩，也不用填 QQ 号和密码。</p></details>
+      <details><summary>想把朋友带到某一段，怎么找最快？</summary><p>进入分站后，点击封面下方的栏目名就能跳到相应位置。离线时请把完整的单文件网页发给朋友，再告诉对方分站和栏目名。电脑上的本地路径只能在自己的设备上打开。</p></details>
+    </section>
+    <section class="farewell" aria-label="伊菈的晚安">
+      <img src="art/dawn.jpg" width="1344" height="768" alt="垂下的紫藤后是月牙、灯塔与泊满小船的海湾">
+      <div class="wrap">
+        <span class="imprint" lang="en">Until we meet again</span>
+        <h2>下次见，给我讲讲后来的事吧。</h2>
+        <p>那只猫最后当上主编了吗？钥匙打开了哪扇门？<br>等你的故事有了下一句，这里总有一盏灯为你亮着。</p>
+        <a class="ink-link" href="#sites">再逛一站<span aria-hidden="true"> ↑</span></a>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><span>伊菈　/　ILDA</span><a href="#top">回到顶部 ↑</a></footer>
+</body>
+</html>

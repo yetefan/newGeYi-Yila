@@ -61,6 +61,17 @@ class Decks(unittest.TestCase):
             with self.assertRaises(Illegal):
                 import_code("Y",bad)
 
+    def test_explain_deck(self):
+        issues = self.problems([1]*5)
+        self.assertTrue(any("还需 25 张" in e for e in issues))
+        self.assertTrue(any("已带 5 张" in e for e in issues))
+        self.assertTrue(any("缺少场地" in e for e in issues))
+        self.assertTrue(any("有 2 张场地" in e for e in self.problems([0,0])))
+        self.catalog[0]["star"] = 6
+        self.assertTrue(any("超出预算 3 点" in e for e in self.problems(list(range(30)))))
+        with self.assertRaisesRegex(Illegal,"其他分区"):
+            import_code("Y",export_code("X",["1"]))
+
 
 class RoomCase(unittest.TestCase):
     def setUp(self):
@@ -91,6 +102,44 @@ class RoomCase(unittest.TestCase):
 
 
 class Friends(RoomCase):
+    def test_draft_reasons_and_preview(self):
+        data = self.call(0,"profile")
+        deck = data["decks"][self.decks[0]]
+        with self.assertRaisesRegex(Illegal,"第 2 张"):
+            self.call(0,"check",ids=[deck["ids"][0],"not-in-catalog"])
+        with self.assertRaisesRegex(Illegal,"填写卡组名称"):
+            self.call(0,"save",ids=[],name=" ")
+        with self.assertRaisesRegex(Illegal,"最多 40 张"):
+            self.call(0,"check",ids=deck["ids"]*2)
+        with self.accounts.db(write=True) as db:
+            import json
+            c = deck["ids"][0]
+            row = json.loads(db.execute("select body from cards where c=?",(c,)).fetchone()[0])
+            row["manual"]["limit"] = 0
+            db.execute("update cards set body=? where c=?",(json.dumps(row),c))
+        relaxed = dict(limits=False)
+        self.assertFalse(self.call(0,"check",ids=deck["ids"],rules=relaxed)["errors"])
+        saved=self.call(0,"save",name="草稿",ids=deck["ids"],rules=relaxed)
+        self.assertIn("已禁用",saved["errors"][0])
+        with self.assertRaisesRegex(Illegal,"已禁用"):
+            self.call(0,"create",deck=saved["deck"],revision=1)
+
+    def test_six_star_visible_face_one_slot(self):
+        game=self.start().game
+        side=game.sides[0]
+        card=next(c for c in side.deck if c.atk is not None)
+        side.deck.remove(card)
+        side.hand.insert(0,card)
+        game.catalog[card.name]["star"]=6
+        self.assertEqual(card.star,0)
+        self.assertEqual(game.snapshot_for(0)["hand"][0]["star"],6)
+        side.hand.remove(card)
+        game.front.append(card)
+        for seat in (0,1):
+            front=game.snapshot_for(seat,playback=True)["rows"][1]
+            self.assertEqual([(c["id"],c["star"]) for c in front],[(card.id,6)])
+        self.assertEqual(card.star,0)
+
     def test_otp(self):
         with self.assertRaises(Illegal):
             self.accounts.login(self.codes[0],"test")
@@ -200,6 +249,28 @@ class Friends(RoomCase):
             self.battle(0)
         self.id=new["matchId"]
         self.assertEqual(self.battle(0)["phase"],"mulligan")
+
+    def test_rematch_change_deck_and_revision(self):
+        room=self.start()
+        previous=room.game
+        self.battle(0,command=dict(op="resign",confirm=True,request="test",version=0))
+        ids=self.call(0,"profile")["decks"][self.decks[0]]["ids"]
+        second=self.call(0,"save",ids=ids,name="新卡组")["deck"]
+        self.call(0,"rematch",deck=second,revision=1,matchId=self.id)
+        self.assertIs(room.game,previous)
+        self.assertEqual(self.call(0,"profile")["roomDeck"],second)
+        self.assertEqual(self.call(1,"profile")["roomDeck"],self.decks[1])
+        self.assertFalse(self.call(0,"cancelRematch",matchId=self.id)["agreed"])
+        self.call(0,"save",deck=second,revision=1,ids=ids[::-1],name="修改版")
+        for bad in (dict(deck=second,revision=1),dict(deck="missing",revision=1),
+                    dict(deck=second,revision=2,matchId="expired")):
+            with self.assertRaises(Illegal):
+                self.call(0,"rematch",**bad)
+        self.assertFalse(room.rematch)
+        self.call(1,"rematch")
+        self.call(0,"rematch",deck=second,revision=2)
+        self.assertEqual(room.members[0]["revision"],2)
+        self.assertEqual(room.game.snapshot[0],previous.snapshot[0][::-1])
 
 
 if __name__=="__main__":

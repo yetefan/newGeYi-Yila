@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>漫画社 · ILDA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../portal.css">
+  <link rel="stylesheet" href="../branch.css">
+  <script defer src="../branches.js"></script>
+  <script defer src="../branch.js"></script>
+  <link rel="stylesheet" href="../edition.css">
+</head>
+<body id="top" data-branch="comics">
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="../index.html" aria-label="伊菈总站">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="25" fill="none" stroke="currentColor"/>
+          <path fill="currentColor" d="M37 12a20.8 20.8 0 1 0 15 27A18.7 18.7 0 0 1 37 12"/>
+          <path fill="#fff6e3" d="M39 13Q40 26 52 28Q40 29 39 42Q37 29 26 28Q37 26 39 13M54 5l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+          <ellipse cx="32" cy="34" rx="33" ry="9" transform="rotate(-32 32 34)" fill="none" stroke="currentColor"/>
+        </svg>
+        <span lang="en">ILDA</span>
+      </a>
+      <nav aria-label="直达分站">
+        <a href="../index.html">总站</a>
+        <a href="../chat/index.html">聊天机器人</a>
+        <a href="../dice/index.html">跑团骰娘</a>
+        <a href="../press/index.html">出版社</a>
+        <a href="../stats/index.html">统计社</a>
+        <a href="../cards/index.html">卡牌社</a>
+        <a href="#top" aria-current="page">漫画社</a>
+      </nav>
+      <a class="jump" href="../index.html#sites">回总站 ↑</a>
+    </div>
+  </header>
+  <main>
+    <div class="hero subhero">
+      <img class="horizon" src="../art/paper2.jpg" alt="" fetchpriority="high">
+      <div class="wrap welcome">
+        <span class="overline imprint" lang="en">ILDA　/　COMIC STUDIO</span>
+        <h1>漫画社</h1>
+        <p id="intro">有一座灯塔，每晚寄出一艘发光的纸船。船上写了什么？翻开本期样刊，或把你想到的下一幕交给伊菈。</p>
+        <div class="actions"><a class="explore" href="#guide">入门指南　↓</a><a href="#commands" class="quick">查找指令　↗</a></div>
+      </div>
+    </div>
+    <div class="chapter-bar"><div class="wrap bookmarks" role="navigation" aria-label="漫画社栏目">
+      <a href="#guide">入门指南</a><a href="#commands">指令速查</a><a href="#reading">样刊试读</a><a href="#feature">投稿笺</a><a href="#faq">常见问题</a><a href="#history">更新日志</a>
+    </div></div>
+    <div class="wrap chapters">
+      <noscript>请启用 JavaScript 查看完整分站内容。</noscript>
+      <section class="spread" id="opening" aria-labelledby="salutation">
+        <figure class="print">
+          <div class="mount"><img src="../art/paper0.jpg" width="680" height="967" alt="《寄往月港的纸船》封面，海上的灯塔照亮夜色"></div>
+          <figcaption>脑洞　·　第 01 话　/　雨巷编辑部</figcaption>
+        </figure>
+        <div class="prose">
+          <span class="imprint" lang="en">From the drawing desk</span>
+          <h2 id="salutation">给第一格，留一点空白</h2>
+          <p>今天收到的稿子只有一行字。「有一座灯塔，每晚寄出一艘发光的纸船。」没有收件人，也没有地址。我们把那一行字放在窗边，等到了月亮升起来。</p>
+          <p>你也可以从一句话开始。写下谁在什么地方，做了一件怎样的事。想留住一个表情，就把那张图一并发来。想看另一种结局，等作品上架后再找伊菈重制。</p>
+          <div class="sign">「如果你是收信人，会在纸船上写什么？」</div>
+          <a class="ink-link" href="#reading">翻开本期样刊<span aria-hidden="true"> →</span></a>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="guide" class="chapter">
+        <h2 id="start"></h2>
+        <div id="overview"></div>
+        <ol class="steps"></ol>
+      </section>
+      <section id="commands" class="chapter">
+        <h2>指令速查<span lang="en">COMMANDS</span></h2>
+        <p class="tip" id="tip"></p>
+        <div class="tools">
+          <div class="tabs" role="group" aria-label="按用途筛选"></div>
+          <input type="search" aria-label="搜索指令和说明" placeholder="搜索指令和说明" autocomplete="off">
+        </div>
+        <div class="cmd-list"></div>
+        <div class="copy-status" role="status"></div>
+      </section>
+      <section id="reading" class="reading" aria-labelledby="sample-title">
+        <div class="reading-room">
+          <span class="imprint" lang="en">Sample issue　/　01</span>
+          <h2 id="sample-title">寄往月港的纸船<span lang="en">TWO PAGES</span></h2>
+          <p class="lead">这一话只有两页。点页签翻一翻，看看纸船最后停在了哪里。样刊在独立环境制作，编号仅作版式示例。</p>
+          <div class="paper-reader">
+            <div class="paper-pages">
+              <img src="../art/paper1.jpg" width="680" height="967" alt="夜色最深时，灯塔向天际寄出一艘发光的纸船。">
+              <img hidden src="../art/paper2.jpg" width="680" height="967" alt="跨越星海的航程尽头，月亮敞开成了它停靠的港口。">
+            </div>
+            <div class="paper-side">
+              <div class="imprint" aria-live="polite" id="folio">01　/　02</div>
+              <h3 id="sheet-title">一封没有地址的信</h3>
+              <p id="sheet-note">海面上只有一束灯光。顺着它往上看，那一粒金色的星星，是一只刚刚离岸的小船。</p>
+              <div class="sample-choices" role="group" aria-label="样刊页码"><button type="button" aria-pressed="true">第 1 页</button><button type="button" aria-pressed="false">第 2 页</button></div>
+              <a class="ink-link" href="#feature">写一张自己的投稿笺 →</a>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="feature" class="chapter"><h2>投稿笺<span lang="en">FIELD GUIDE</span></h2></section>
+      <section id="faq" class="chapter"><h2>常见问题<span lang="en">FAQ</span></h2></section>
+      <section id="history" class="chapter journal" aria-labelledby="latest">
+        <h2 id="latest">更新日志<span lang="en">UPDATES</span></h2>
+        <div class="dispatch">
+          <img src="../art/paper1.jpg" alt="纸船从灯塔升向夜空">
+          <div>
+            <span class="imprint">画室来信　/　第一期</span>
+            <h3>一页画完了，故事还在继续</h3>
+            <p>从最初的那一句话，到书架上排好的第一话，这里记着投稿、续作和日更的办法。想知道傍晚送来的漫画取材到几点，也可以翻翻下面的值班记录。</p>
+          </div>
+        </div>
+        <div class="journal-tools">
+          <div class="filters" role="group" aria-label="按内容筛选更新日志"></div>
+          <div class="journal-actions"><span role="status"></span><button type="button" aria-controls="history-list">全部展开</button></div>
+        </div>
+        <div class="notices" id="history-list"></div>
+        <a class="ink-link back-issue" href="../index.html#updates">回总站读海港小报 <span aria-hidden="true">→</span></a>
+      </section>
+    </div>
+    <aside class="further" aria-label="推荐分站">
+      <img src="../art/press.jpg" alt="">
+      <div class="wrap"><span class="imprint" lang="en">Next stop　/　出版社</span>
+        <p>想把最后一格，写成一封长长的回信吗？</p>
+        <a class="ink-link" href="../press/index.html">去出版社选一种文体<span aria-hidden="true"> →</span></a>
+      </div>
+    </aside>
+  </main>
+  <footer class="wrap"><a href="../index.html#sites">← 回总站</a><a href="#top">回到顶部 ↑</a></footer>
+</body>
+</html>

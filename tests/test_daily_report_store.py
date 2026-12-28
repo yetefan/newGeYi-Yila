@@ -13,7 +13,7 @@ import threading
 import unittest
 
 from newGeYi.models import IncomingMessage, SessionKey
-from newGeYi.storage.daily_report_store import DailyReportStore
+from newGeYi.storage.daily_report_store import BJ, DailyReportStore
 
 DAY = '2026-11-23'
 
@@ -39,6 +39,48 @@ class DailyReportStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_switch_counts_old_messages_for_an_otherwise_silent_group(self):
+        day = datetime.now(BJ).date()
+        yesterday = (day - timedelta(days=1)).isoformat()
+        evening = datetime.fromisoformat(yesterday).replace(hour=19, tzinfo=BJ).timestamp()
+        other = SessionKey('bot', 'qq', 'onebot', 'group', '', 'other')
+        for n in range(2):
+            self.store.record(message(str(n)), now=evening+n)
+        self.store.record(message('0', session=other), now=evening)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute('UPDATE messages SET day=?', (yesterday,))
+            db.execute('INSERT INTO pending_rewards VALUES(?,?)', (self.key, yesterday))
+            db.execute('PRAGMA user_version=1')
+            db.commit()
+        store = DailyReportStore(self.path)
+        rows = store.pending_days((day+timedelta(days=1)).isoformat(), day.isoformat())
+        self.assertEqual({self.key: 2, other.as_text(): 1},
+                         {m['session_key']: m['message_count'] for m in rows})
+        self.assertEqual([(self.key, yesterday)], [tuple(r) for r in store.pending_rewards()])
+        backup, = self.path.parent.glob('daily.sqlite3.before-1730-*')
+        with closing(sqlite3.connect(backup)) as before, closing(sqlite3.connect(self.path)) as after:
+            fields = ','.join(r[1] for r in before.execute('PRAGMA table_info(messages)') if r[1] != 'day')
+            sql = 'SELECT ' + fields + ' FROM messages ORDER BY id'
+            self.assertEqual(before.execute(sql).fetchall(), after.execute(sql).fetchall())
+            self.assertEqual([('ok',)], after.execute('PRAGMA integrity_check').fetchall())
+        self.assertEqual(2, len(DailyReportStore(self.path).day_messages(self.key, day.isoformat())))
+
+    def test_switch_aborts_on_unexpected_message_loss(self):
+        day = datetime.now(BJ).date()
+        yesterday = (day - timedelta(days=1)).isoformat()
+        self.store.record(message(), now=datetime.fromisoformat(yesterday).replace(hour=19, tzinfo=BJ))
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute('UPDATE messages SET day=?', (yesterday,))
+            db.execute('PRAGMA user_version=1')
+            db.execute('CREATE TRIGGER simulate_loss AFTER UPDATE OF day ON messages '
+                       'BEGIN DELETE FROM messages WHERE id=NEW.id; END')
+            db.commit()
+        with self.assertRaisesRegex(RuntimeError, '完整性'):
+            DailyReportStore(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(1, db.execute('PRAGMA user_version').fetchone()[0])
+            self.assertEqual([(yesterday,)], db.execute('SELECT day FROM messages').fetchall())
 
     def test_group_private_isolation_and_routing(self):
         self.assertTrue(self.store.record(message(), now=stamp()))
@@ -71,8 +113,8 @@ class DailyReportStoreTests(unittest.TestCase):
         self.assertNotIn('secret', row['text'])
 
     def test_received_at_local_day_boundaries_and_sort(self):
-        start = stamp() - 1800
-        end = datetime.fromisoformat(DAY) + timedelta(days=1, minutes=-30)
+        start = stamp() - 23400
+        end = datetime.fromisoformat(DAY) + timedelta(days=1, minutes=-390)
         for mid, ts in [('last',end.timestamp()), ('middle',start+1),
                         ('before',start-.001), ('first',start), ('tie',start)]:
             self.store.record(message(mid, received_at=ts), now=start+100)

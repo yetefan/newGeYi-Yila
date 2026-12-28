@@ -1,7 +1,7 @@
 # -*- encoding: utf-8 -*-
 """Independent, restart-safe daily group report journal (no runtime/config imports).
 
-Periods end at 23:30 Beijing time. ``sending`` is deliberately terminal for
+Periods end at 17:30 Beijing time. ``sending`` is deliberately terminal for
 automatic work: a crash there leaves delivery uncertain and requires review.
 Every connection is short lived; BEGIN IMMEDIATE serializes leases even across
 store instances/processes. No network or media access takes place here.
@@ -86,23 +86,39 @@ class DailyReportStore:
         existing = Path(self.path).is_file() and Path(self.path).stat().st_size
         with self._connection() as conn:
             version = conn.execute('PRAGMA user_version').fetchone()[0]
-            if version > 1:
+            if version > 2:
                 raise ValueError('不支持的日报数据库版本')
-            if existing and not version:
+            if existing and version < 2:
                 from .snapshots import online
-                online(Path(self.path), Path(self.path + '.before-2330-' + uuid.uuid4().hex))
+                online(Path(self.path), Path(self.path + '.before-1730-' + uuid.uuid4().hex))
             conn.execute('PRAGMA journal_mode=WAL')
             conn.executescript(_SCHEMA)
         with self._transaction() as conn:
             if 'char_count' not in {r[1] for r in conn.execute('PRAGMA table_info(messages)')}:
                 conn.execute('ALTER TABLE messages ADD COLUMN char_count INTEGER')
-            if not conn.execute('PRAGMA user_version').fetchone()[0]:
-                # 旧周期只调整切换当天尚未结算的尾部，历史自然日保持原样。
-                today = datetime.now(BJ).date()
-                boundary = datetime.combine(today, daytime(23, 30), BJ).timestamp()
-                conn.execute('UPDATE messages SET day=? WHERE day=? AND occurred_at>=?',
-                             ((today + timedelta(days=1)).isoformat(), today.isoformat(), boundary))
-                conn.execute('PRAGMA user_version=1')
+            if conn.execute('PRAGMA user_version').fetchone()[0] < 2:
+                self._switch_periods(conn, datetime.now(BJ).date())
+                conn.execute('PRAGMA user_version=2')
+
+    @staticmethod
+    def _switch_periods(conn, today):
+        """Rebucket the first full 17:30 window without changing a published report."""
+        count = conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0]
+        # v1 tagged 17:30–23:30 with the calendar day, and 23:30–00:00
+        # with tomorrow. Only move rows still carrying the old date. The
+        # previous report may already be sent; its ledger must remain final.
+        for source in (today, today - timedelta(days=1)):
+            target = source + timedelta(days=1)
+            start = datetime.combine(source, daytime(17, 30), BJ).timestamp()
+            end = datetime.combine(target, daytime.min, BJ).timestamp()
+            conn.execute('''UPDATE messages SET day=?
+                WHERE day=? AND occurred_at>=? AND occurred_at<?
+                AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.session_key=messages.session_key
+                    AND r.day=? AND r.state IN ('generated','sending','sent'))''',
+                (target.isoformat(), source.isoformat(), start, end, target.isoformat()))
+        if (conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0] != count
+                or [row[0] for row in conn.execute('PRAGMA quick_check')] != ['ok']):
+            raise RuntimeError('日报换期完整性检查失败，已回滚')
 
     @contextmanager
     def _connection(self):
@@ -141,10 +157,10 @@ class DailyReportStore:
                 stamp /= 1000
             if stamp <= 0:
                 raise ValueError('unset received_at')
-            day = (datetime.fromtimestamp(stamp, BJ) + timedelta(minutes=30)).date().isoformat()
+            day = (datetime.fromtimestamp(stamp, BJ) + timedelta(hours=6, minutes=30)).date().isoformat()
         except (ValueError, TypeError, OverflowError, OSError):
             stamp = _stamp(now)
-            day = (datetime.fromtimestamp(stamp, BJ) + timedelta(minutes=30)).date().isoformat()
+            day = (datetime.fromtimestamp(stamp, BJ) + timedelta(hours=6, minutes=30)).date().isoformat()
         raw = str(getattr(msg, 'raw_text', '') or msg.text or '')
         kinds = [m.group(1).lower() for m in _TAG.finditer(raw)]
         message_id = str(msg.message_id or '').strip() or 'fallback:' + uuid.uuid4().hex

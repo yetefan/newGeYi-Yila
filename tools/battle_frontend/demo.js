@@ -79,6 +79,8 @@ function reset(){
 }
 function state(c){
   if(c.armed)return '已激活'
+  if(c.statuses?.眩晕)return '眩晕'
+  if(c.bonuses?.免疫伤害次数)return '免伤 ×'+c.bonuses.免疫伤害次数
   if(c.skill)return c.casts>=c.skill.perTurn||(c.skill.limit&&c.total_casts>=c.skill.limit)?'已施放':'主动 · '+c.skill.cost
   if(c.shield)return '盾 '+c.shield
   if(c.guard)return '守护'
@@ -93,7 +95,7 @@ function safeText(value){
   return n.innerHTML.replaceAll('"','&quot;')
 }
 function card(c){
-  return `<div data-id="${all().indexOf(c)}" class="card ${enemy(c)?'foe':''} ${c.type===field?'field':''} ${canAct(c)?'ready':''} ${c.armed?'armed':''}">
+  return `<div data-id="${all().indexOf(c)}" class="card ${c.star===6?'six':''} ${enemy(c)?'foe':''} ${c.type===field?'field':''} ${canAct(c)?'ready':''} ${c.armed?'armed':''}">
     <img draggable="false" alt="${safeText(c.name)}" src="${art[c.name]}">
     <b>${safeText(c.name)}</b><span>${c.type}</span>
     ${c.cost!=null?'<em>'+c.cost+'</em>':''}
@@ -232,12 +234,30 @@ function revealOrigin(c,foe){
   const node=c.type===field&&rows?[...placements()].find(([v])=>v.id===c.id)?.[1].node:foe?$('#backs'):$('#hand').children[hand?.findIndex(v=>v===c||v.id&&v.id===c.id)]
   return node?BoardFX.center(node):[innerWidth/2,innerHeight*(foe ? .04 : .88)]
 }
-function slotCenter(lane,index,count){
-  const row=lanes[lane]
-  const [x,y]=BoardFX.center(row)
-  if(count===1)return [x,y]
-  const width=(row.querySelector('.card')||document.querySelector('main .card')).getBoundingClientRect().width
-  return [x+(index-(count-1)/2)*(width+parseFloat(getComputedStyle(row).columnGap)),y]
+// 让浏览器按战线的实际宽度排一次空框，横竖混排也只为每张牌分配一个位置。
+function slotLayout(row,cards){
+  const bounds=row.getBoundingClientRect()
+  const probe=document.createElement('div')
+  probe.className='lane'
+  probe.style.cssText=`position:fixed;visibility:hidden;left:${bounds.left}px;top:${bounds.top}px;width:${bounds.width}px;height:${bounds.height}px`
+  for(const c of cards){
+    const node=document.createElement('div')
+    node.className=c.star===6?'card six':'card'
+    probe.append(node)
+  }
+  document.body.append(probe)
+  const slots=[...probe.children].map(node=>node.getBoundingClientRect())
+  probe.remove()
+  return slots
+}
+function slotCenter(lane,index,cards){
+  const r=slotLayout(lanes[lane],cards)[index]
+  return [r.left+r.width/2,r.top+r.height/2]
+}
+function inserted(row,index,c){
+  const next=rows[lanes.indexOf(row)].slice()
+  next.splice(index,0,c)
+  return next
 }
 function revealExitTime(){
   if(delay===450||matchMedia('(prefers-reduced-motion: reduce)').matches)return 65
@@ -310,7 +330,7 @@ async function act(c,target,index){
     c.armed=c.cost
     tip('已激活 · 拖回手牌区可撤销')
   }else if(hand.includes(c)){
-    await reveal(c,'我方打出 · '+c.name,false,target===2?slotCenter(2,index,rows[2].length+1):null)
+    await reveal(c,'我方打出 · '+c.name,false,target===2?slotCenter(2,index,inserted(lanes[2],index,c)):null)
     mana-=c.cost
     remove(hand,c)
     if(target===2){
@@ -452,10 +472,8 @@ document.onpointerover=e=>{
 }
 document.onpointerout=()=>{clearTimeout(hover);if(!drag)$('#detail').innerHTML=''}
 function centers(lane){
-  return [...lane.querySelectorAll('.card')].map(n=>{
-    const r=n.getBoundingClientRect()
-    return r.left+r.width/2
-  })
+  const left=lane.getBoundingClientRect().left
+  return [...lane.children].map(n=>left+n.offsetLeft+n.offsetWidth/2)
 }
 function highlight(c){
   for(const node of document.querySelectorAll('.card')){
@@ -468,9 +486,20 @@ function highlight(c){
 }
 // 以原始卡位计算插入顺序，避免让位动画导致落点跳动。
 function space(lane,index){
+  if(drag.preview===lane&&drag.slot===index)return
+  drag.preview=lane
+  drag.slot=index
+  const slots=lane?slotLayout(lane,inserted(lane,index,drag.c)):null
+  const left=lane?.getBoundingClientRect().left
   lanes.forEach(row=>[...row.children].forEach((node,k)=>{
-    const shift=row===lane?(k<index?-1:1):0
-    node.style.translate=shift ? (shift*49)+'% 0' : ''
+    if(row!==lane){
+      node.style.translate=node.style.scale=''
+      return
+    }
+    const r=slots[k<index?k:k+1]
+    const shift=r.left+r.width/2-left-node.offsetLeft-node.offsetWidth/2
+    node.style.translate=shift+'px 0'
+    node.style.scale=String(r.width/node.offsetWidth)
   }))
 }
 function aim(x,y,invalid){

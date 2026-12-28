@@ -6,20 +6,40 @@
 <header><h1>✧　伊菈 <span>星海对决</span></h1><div id="account"></div><button hidden id="archive">对战档案</button><button id="mix">声音设置</button><button hidden id="logout">退出登录</button></header>
 <div id="message" role="status"></div>
 <section id="login" hidden><div class="star">✧</div><small>星 海 对 决</small><h2>登录卡牌账号</h2>
-<p id="loginHelp">私聊伊菈发送「伊菈对战登录」，输入 5 分钟内有效的验证码。</p>
+<div id="privateLogin"><p id="loginHelp">私聊伊菈发送「伊菈对战登录」，输入 5 分钟内有效的验证码。</p>
 <form><input id="code" placeholder="一次性验证码" autocomplete="one-time-code" required maxlength="64">
-<button class="gold" type="submit">进入大厅</button></form></section>
+<button class="gold" type="submit">进入大厅</button></form></div>
+<div id="groupLogin" hidden>
+<form id="groupForm"><p>输入自己的 QQ 号，获取群聊登录指令。</p>
+<input id="loginQQ" inputmode="numeric" pattern="[1-9][0-9]{4,11}" maxlength="12" placeholder="自己的 QQ 号" aria-label="自己的 QQ 号" required>
+<button class="gold" type="submit">生成群聊指令</button></form>
+<div id="groupWait" hidden>
+<p>用尾号 <strong id="qqTail"></strong> 的 QQ 发到伊菈所在的群，验证后会自动进入大厅。</p>
+<strong id="groupCommand"></strong>
+<button class="gold" id="copyCommand">复制指令</button>
+<p>只发送本页生成的指令，别替他人确认登录。</p>
+<div class="row"><span>等待确认 · <time id="groupTime"></time></span><button id="groupReset">重新填写</button></div>
+</div></div>
+<button hidden id="loginMode">使用私聊验证码</button>
+</section>
 <main hidden id="hall">
 <section id="editor">
 <div class="row"><h2>我的卡组</h2><select id="decks" aria-label="切换卡组"></select><button id="new">新建</button></div>
 <div class="row"><input id="name" aria-label="卡组名称" placeholder="输入卡组名称" maxlength="36"><button id="save">保存卡组</button></div>
-<div id="stats"></div><div id="issues"></div>
+<div id="saveNote" role="status"></div>
+<div id="stats"></div><div id="issues" aria-live="polite"></div>
 <div id="stack"></div>
 <details><summary>分享与导入</summary><textarea id="share" aria-label="卡组代码" placeholder="粘贴卡组代码"></textarea>
 <div class="row"><button id="copy">复制代码</button><button id="import">导入为草稿</button></div></details>
 </section>
 <section id="collection"><div class="row"><h2>卡牌收藏</h2><input id="search" type="search" placeholder="搜索卡名或类型"></div>
-<p>点选加入卡组 · 一张收藏可按星级携带多份</p><div id="cards"></div></section>
+<div id="filters">
+<select id="seriesFilter" aria-label="系列"><option value="">全部系列</option></select>
+<select id="typeFilter" aria-label="类型"><option value="">全部类型</option></select>
+<select id="starFilter" aria-label="稀有度"><option value="">全部稀有度</option></select>
+</div>
+<div id="filterStatus"><span id="matches" role="status"></span><span>点选加入卡组</span><button id="resetFilters">清空筛选</button></div>
+<div id="cards"></div></section>
 <section id="friends"><small>对 战 大 厅</small><h2>星海之约</h2>
 <div id="choose"><label for="kind">对战模式</label>
 <select id="kind"><option value="friend">好友约战</option><option value="ai">人机练习</option><option value="queue">随机匹配</option><option value="custom">自定义房间</option></select>
@@ -30,10 +50,14 @@
 <label><input type="checkbox" checked id="budget">星级预算</label>
 <label><input type="checkbox" checked id="faction">阵营限制</label>
 <label><input type="checkbox" checked id="limits">禁限名单</label>
-</div><p id="modeHelp">使用已保存的当前卡组。</p><button class="gold" id="create">创建房间</button>
+</div><p id="modeHelp">使用已保存的当前卡组。</p><button class="gold" id="create" aria-describedby="createHint">创建房间</button>
+<div id="createHint" role="status"></div>
 <hr><input id="room" placeholder="房间号或邀请链接" maxlength="256"><button id="join">加入房间</button><button id="spectate">延迟观战</button></div>
 <div id="waiting" hidden><p id="status"></p><strong id="number"></strong><button id="link">复制邀请链接</button>
-<button id="resume" class="gold">恢复席位</button><button id="again" class="gold">再战一局</button><button id="leave">离开房间</button></div>
+<button id="resume" class="gold">恢复席位</button>
+<div id="nextDeck" hidden><label for="rematchDeck">再战卡组</label>
+<select id="rematchDeck"></select><p id="deckHint"></p></div>
+<button id="again" class="gold">再战一局</button><button id="cancelAgain" hidden>取消准备，重新选牌</button><button id="leave">离开房间</button></div>
 <p class="hint">对局断线后保留 180 秒，回合计时继续。每席仅允许一台设备操作。</p>
 </section></main>
 <dialog id="pair" aria-label="邀请另一台设备">

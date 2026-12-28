@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>卡牌社 · ILDA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../portal.css">
+  <link rel="stylesheet" href="../branch.css">
+  <link rel="stylesheet" href="theme.css">
+  <script defer src="../branches.js"></script>
+  <script defer src="updates.js"></script>
+  <script defer src="../branch.js"></script>
+  <script defer src="page.js"></script>
+  <link rel="stylesheet" href="../edition.css">
+</head>
+<body id="top" data-branch="cards">
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="../index.html" aria-label="伊菈总站">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="25" fill="none" stroke="currentColor"/>
+          <path fill="currentColor" d="M37 12a20.8 20.8 0 1 0 15 27A18.7 18.7 0 0 1 37 12"/>
+          <path fill="#fff6e3" d="M39 13Q40 26 52 28Q40 29 39 42Q37 29 26 28Q37 26 39 13M54 5l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+          <ellipse cx="32" cy="34" rx="33" ry="9" transform="rotate(-32 32 34)" fill="none" stroke="currentColor"/>
+        </svg>
+        <span lang="en">ILDA</span>
+      </a>
+      <nav aria-label="直达分站">
+        <a href="../index.html">总站</a>
+        <a href="../chat/index.html">聊天机器人</a>
+        <a href="../dice/index.html">跑团骰娘</a>
+        <a href="../press/index.html">出版社</a>
+        <a href="../stats/index.html">统计社</a>
+        <a href="#top" aria-current="page">卡牌社</a>
+        <a href="../comics/index.html">漫画社</a>
+      </nav>
+      <a class="jump" href="../index.html#sites">回总站 ↑</a>
+    </div>
+  </header>
+  <main>
+    <div class="hero subhero">
+      <img class="horizon" src="../art/cards.jpg" alt="" fetchpriority="high">
+      <div class="wrap welcome">
+        <span class="overline imprint" lang="en">ILDA　/　CARDS</span>
+        <h1>星海对决</h1>
+        <p id="intro">有些卡来自一次抽取，有些藏在和朋友的闲聊里。收好喜欢的那一张，带着它走进星海下的第一场对决。</p>
+        <div class="actions"><a class="explore" href="#guide">从收藏开始　↓</a><a href="#commands" class="quick">查找指令　↗</a><button data-guide>四步学对战 ↗</button></div>
+      </div>
+    </div>
+    <div class="chapter-bar"><div class="wrap bookmarks" role="navigation" aria-label="卡牌社栏目">
+      <a href="#guide">入门指南</a><a href="#commands">指令速查</a><a href="#reading">练习桌</a><a href="#shards">碎片试算</a><a href="#feature">组卡与战斗</a><a href="#faq">常见问题</a><a href="#updates">更新日志</a>
+    </div></div>
+    <div class="wrap chapters">
+      <noscript>请启用 JavaScript 查看完整分站内容。</noscript>
+      <section class="spread" id="opening" aria-labelledby="salutation">
+        <figure class="print">
+          <div class="mount"><img src="../art/stardeck.jpg" width="1216" height="832" alt="绒布上放着星纹卡背、飘带和一只黄铜罗盘"></div>
+          <figcaption>收藏者的桌面　·　准备交换的三张卡</figcaption>
+        </figure>
+        <div class="prose">
+          <span class="imprint" lang="en">A keeper of stars</span>
+          <h2 id="salutation">卡册里，空着的那一格</h2>
+          <p>你把卡册翻到那一页。空着的位置刚好够放一张卡，旁边夹着朋友留下的纸条。「如果又抽到它，这回一定替你留着。」</p>
+          <p>有人想把一个系列的插画收齐，有人更期待从一次平常的聊天里意外发现新卡。翻翻自己的重复收藏，再看看市场上的心愿，或许你也能补上别人的那一格。</p>
+          <p>等你想试试这些卡在一起能做什么，就挑一张场地，把它放在牌桌正中。你们约好的那一局，可以从这里开始了。</p>
+          <div class="sign">「第一张想带上战场的卡，你还记得它的名字吗？」</div>
+          <a class="ink-link" href="#reading">翻到练习桌<span aria-hidden="true"> →</span></a>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="guide" class="chapter">
+        <h2 id="start"></h2>
+        <div id="overview"></div>
+        <ol class="steps"></ol>
+      </section>
+      <section id="commands" class="chapter">
+        <h2>指令速查<span lang="en">COMMANDS</span></h2>
+        <p class="tip" id="tip"></p>
+        <div class="tools">
+          <div class="tabs" role="group" aria-label="按用途筛选"></div>
+          <input type="search" aria-label="搜索指令和说明" placeholder="搜索指令和说明" autocomplete="off">
+        </div>
+        <div class="cmd-list"></div>
+        <div class="copy-status" role="status"></div>
+      </section>
+      <section id="reading" class="reading" aria-labelledby="sample-title">
+        <div class="plate">
+          <img width="1344" height="768" src="../art/arena.jpg" alt="银河环绕的圆形战场中央，一颗金色星仪悬浮在蓝色棋盘上">
+          <div><span class="imprint" lang="en">Under the same stars</span><blockquote>群里那句「再来一局」，<br>落到桌上，正好是一手新牌。</blockquote></div>
+        </div>
+        <div class="reading-room">
+          <h2 id="sample-title">三十张卡，该先留下哪几张<span lang="en">DECK NOTES</span></h2>
+          <p class="lead">把这当成一次桌边练习。手头有一张喜欢的场地，几张高星随从，还有一些看似普通的低费牌。先对一遍数字，再想想第一回合自己能做什么。</p>
+          <div class="deck-study">
+          <div class="tally"><span>一份组卡草稿</span><strong>30 <small>张</small>　90 <small>星</small></strong><p>二星 10 张 · 三星 10 张 · 四星 10 张</p><p>20 星 ＋ 30 星 ＋ 40 星</p></div>
+          <div><h3>先把场地算进去</h3><p>假设这三十张里已经包含一张单系列场地。场地本身、十二张同系列随从，再加两张含这个系列的双系列事件，正好达到主阵营十五张的要求。</p><h3>换上一张喜欢的六星卡</h3><p>把一张四星换成六星，总数就会变成九十二星。再把另一张四星换成二星，星数才回到九十。换完还要复查主阵营数量、同名卡上限和收藏情况。</p></div>
+        </div>
+          <aside class="pencil"><h3>开局前，再看一眼费用</h3><p>星级决定组卡时占用的星数，牌面费用决定你什么时候能打出它。就算刚好凑满九十星，起手全是高费牌也很难展开。换牌时，试着留一张早期能部署的随从。</p></aside>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="shards" class="chapter"><h2>碎片试算<span lang="en">SHARDS</span></h2>
+        <p class="tip">先在群里发「重复卡」，再按星级填入可分解的张数。每 10 片自动换一次永久抽卡，余下的留到下次。这里仅试算，不读取收藏，也不会扣卡。</p>
+        <p>例如一张二星加一张四星，刚好是十片。确认前检查保护状态和预览，实际扣卡后无法撤销。</p>
+      </section>
+      <section id="feature" class="chapter"><h2>组卡与战斗<span lang="en">FIELD GUIDE</span></h2></section>
+      <section id="faq" class="chapter"><h2>常见问题<span lang="en">FAQ</span></h2></section>
+      <section id="updates" class="chapter journal" aria-labelledby="latest">
+        <h2 id="latest">更新日志<span lang="en">UPDATES</span></h2>
+        <div class="dispatch">
+          <img src="../art/midnight.jpg" width="1344" height="768" alt="流星从亮着灯的屋顶上飞过">
+          <div>
+            <span class="imprint">牌桌通讯　/　第二期</span>
+            <h3>重复的那几张，能再换几抽？</h3>
+            <p>发「重复卡」看可用副本，或者在下面试算碎片。转给朋友前记得把想送的那张留好。这里的网页对战条目记录开发版已实现的功能，实际游玩以战斗站开放情况为准。</p>
+          </div>
+        </div>
+        <div class="journal-tools">
+          <div class="filters" role="group" aria-label="按内容筛选更新日志"></div>
+          <div class="journal-actions"><span role="status"></span><button type="button" aria-controls="entries">全部展开</button></div>
+        </div>
+        <div class="notices" id="entries"></div>
+        <a class="ink-link back-issue" href="../index.html#updates">回总站读海港小报 <span aria-hidden="true">→</span></a>
+      </section>
+    </div>
+    <aside class="further" aria-label="推荐分站">
+      <img src="../art/dice.jpg" alt="">
+      <div class="wrap"><span class="imprint" lang="en">Next stop　/　跑团</span>
+        <p>收起牌桌，下一场冒险换一枚骰子。</p>
+        <a class="ink-link" href="../dice/index.html">跟骰娘去林间书库<span aria-hidden="true"> →</span></a>
+      </div>
+    </aside>
+  </main>
+  <footer class="wrap"><a href="../index.html#sites">← 回总站</a><a href="#top">回到顶部 ↑</a></footer>
+  <dialog aria-labelledby="guide-title">
+  <div class="guide-head"><h2 id="guide-title">你的第一局</h2><button aria-label="关闭新手指南" id="close" autofocus>×</button></div>
+  <ol>
+    <li><b>选一张场地</b><p>场地就是你的总部，标准开局有 30 点生命。用它的系列作主阵营，凑齐至少 15 张同阵营卡，场地和重复卡都算。建议先组 30 张，总星数别超过 90。</p></li>
+    <li><b>起手先找低费牌</b><p>先手拿 4 张，后手拿 5 张。开局可换牌一次。第一回合通常只有 1 费，先留下能尽快上场的随从。</p></li>
+    <li><b>先站稳，再向前</b><p>从手牌拖一名随从到己方后线。它通常下个己方回合才能行动。按住随从拉出箭头，指向空前线便可移动。常规单位移动后，本回合通常不能再攻击。</p></li>
+    <li><b>选好攻击的时机</b><p>从前线把箭头指向合法敌人。若对方场地被相邻的守护保护，先处理守护。把手中的反制牌往场上拖可预付费用，等对方行动时自动触发。</p></li>
+  </ol>
+  <p class="end">把对方场地的生命打到 0，守住自己的场地，就赢了。</p>
+</dialog>
+</body>
+</html>

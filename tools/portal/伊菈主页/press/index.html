@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>伊菈出版社 · ILDA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../portal.css">
+  <link rel="stylesheet" href="../branch.css">
+  <script defer src="genres.js"></script>
+  <script defer src="../branches.js"></script>
+  <script defer src="../branch.js"></script>
+  <link rel="stylesheet" href="../edition.css">
+</head>
+<body id="top" data-branch="press">
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="../index.html" aria-label="伊菈总站">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="25" fill="none" stroke="currentColor"/>
+          <path fill="currentColor" d="M37 12a20.8 20.8 0 1 0 15 27A18.7 18.7 0 0 1 37 12"/>
+          <path fill="#fff6e3" d="M39 13Q40 26 52 28Q40 29 39 42Q37 29 26 28Q37 26 39 13M54 5l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+          <ellipse cx="32" cy="34" rx="33" ry="9" transform="rotate(-32 32 34)" fill="none" stroke="currentColor"/>
+        </svg>
+        <span lang="en">ILDA</span>
+      </a>
+      <nav aria-label="直达分站">
+        <a href="../index.html">总站</a>
+        <a href="../chat/index.html">聊天机器人</a>
+        <a href="../dice/index.html">跑团骰娘</a>
+        <a href="#top" aria-current="page">出版社</a>
+        <a href="../stats/index.html">统计社</a>
+        <a href="../cards/index.html">卡牌社</a>
+        <a href="../comics/index.html">漫画社</a>
+      </nav>
+      <a class="jump" href="../index.html#sites">回总站 ↑</a>
+    </div>
+  </header>
+  <main>
+    <div class="hero subhero">
+      <img class="horizon" src="../art/press.jpg" alt="" fetchpriority="high">
+      <div class="wrap welcome">
+        <span class="overline imprint" lang="en">ILDA　/　PRESS</span>
+        <h1>伊菈出版社</h1>
+        <p id="intro">把深夜里的一句玩笑装订成书。这里收藏长篇大论，也郑重接收突如其来的奇思妙想。</p>
+        <div class="actions"><a class="explore" href="#guide">入门指南　↓</a><a href="#commands" class="quick">查找指令　↗</a></div>
+      </div>
+    </div>
+    <div class="chapter-bar"><div class="wrap bookmarks" role="navigation" aria-label="伊菈出版社栏目">
+      <a href="#guide">入门指南</a><a href="#commands">指令速查</a><a href="#reading">试读室</a><a href="#feature">文体目录</a><a href="#faq">常见问题</a><a href="#history">更新日志</a>
+    </div></div>
+    <div class="wrap chapters">
+      <noscript>请启用 JavaScript 查看完整分站内容。</noscript>
+      <section class="spread" id="opening" aria-labelledby="salutation">
+        <figure class="print">
+          <div class="mount"><img src="../art/presscat.jpg" width="1216" height="832" alt="一只橘猫趴在编辑桌上的稿纸与书堆之间睡着了"></div>
+          <figcaption>编辑部来稿区　·　请绕过正在午睡的主编</figcaption>
+        </figure>
+        <div class="prose">
+          <span class="imprint" lang="en">From the editor</span>
+          <h2 id="salutation">被群聊翻过去的那一页</h2>
+          <p>每一段值得铭记的故事，都始于一次不经意的交谈。或许是深夜里忽然冒出来的点子，或许只是朋友在散场前，顺手打下的一句话。</p>
+          <p>等到第二天再翻，那句话已经淹没在几十张表情包里。幸好还有人记得，昨晚那句「谁批准橘猫当主编的」，足够办一整期报纸。</p>
+          <p>于是，编辑部把笔交给你。从史官案头的野史到街头热卖的晚报，十二个类别、112 种文体，足够让同一件小事拥有许多个完全不同的开头。</p>
+          <div class="sign">「愿那些转瞬即逝的片刻，也能拥有自己的篇章。」</div>
+          <a class="ink-link" href="#reading">翻到试读室<span aria-hidden="true"> →</span></a>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="guide" class="chapter">
+        <h2 id="start"></h2>
+        <div id="overview"></div>
+        <ol class="steps"></ol>
+      </section>
+      <section id="commands" class="chapter">
+        <h2>指令速查<span lang="en">COMMANDS</span></h2>
+        <p class="tip" id="tip"></p>
+        <div class="tools">
+          <div class="tabs" role="group" aria-label="按用途筛选"></div>
+          <input type="search" aria-label="搜索指令和说明" placeholder="搜索指令和说明" autocomplete="off">
+        </div>
+        <div class="cmd-list"></div>
+        <div class="copy-status" role="status"></div>
+      </section>
+      <section id="reading" class="reading" aria-labelledby="sample-title">
+        <div class="plate">
+          <img width="1344" height="768" src="../art/pressroom.jpg" alt="黄昏的印刷间里，纸张从雕花拱窗前的旧机器上飞起">
+          <div><span class="imprint" lang="en">Fresh off the press</span><blockquote>把今天最舍不得忘的那句话，<br>印在明天的第一版。</blockquote></div>
+        </div>
+        <div class="reading-room">
+          <h2 id="sample-title">同一只橘猫，三种开篇<span lang="en">THE READING ROOM</span></h2>
+          <p class="lead">今天收到的稿件只有九个字，「橘猫睡在了截稿单上」。编辑部试着写了三份不同的开头。读到喜欢的那一版，可以带着这个题目去群里试写。</p>
+          <div class="proofs">
+          <article><span>今日头版　/　正经新闻</span><h3>本报今晨推迟付印</h3><p>本报讯　今晨六时许，一只橘猫在截稿单上入睡。截至记者发稿时，现场已增派两名编辑，分别负责扇风和劝阻其他人扇风。</p><button type="button" data-reading="正经新闻">用正经新闻写 ↗</button></article>
+          <article><span>奉天承运　/　圣旨</span><h3>奉旨安眠</h3><p>奉天承运，皇帝诏曰。橘卿守案经年，昼察飞虫，夜巡书架，劳苦功高。今特赐午睡两个时辰，凡催稿者，先呈小鱼干一尾。钦此。</p><button type="button" data-reading="圣旨">用圣旨写 ↗</button></article>
+          <article><span>见字如晤　/　书信</span><h3>亲爱的夜班编辑</h3><p>你交代的事我都办妥了，唯独那张单子没取到。我把手伸过去时，它在梦里很轻地握了一下我的手指。请原谅我决定再等五分钟。</p><button type="button" data-reading="书信">用书信写 ↗</button></article>
+        </div>
+          <aside class="pencil"><h3>编辑的铅笔批注</h3><p>想要更接近心里的那一版，除了题目，再交代一下谁在讲这件事、讲给谁听。比如「用夜班编辑的口吻，写给五年后收到这封信的读者」。试读文字为本站示例，实际成稿每次都会不同。</p></aside>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="feature" class="chapter"><h2>文体目录<span lang="en">FIELD GUIDE</span></h2></section>
+      <section id="faq" class="chapter"><h2>常见问题<span lang="en">FAQ</span></h2></section>
+      <section id="history" class="chapter journal" aria-labelledby="latest">
+        <h2 id="latest">更新日志<span lang="en">UPDATES</span></h2>
+        <div class="dispatch">
+          <img src="../art/letter.jpg" width="1216" height="832" alt="晚霞映着伊菈手里的信封">
+          <div>
+            <span class="imprint">夜班编辑部　/　第一期</span>
+            <h3>收到一封没有书名的信</h3>
+            <p>来信只说，想再读一遍小星委托的那篇故事。目录里有好几篇都提到了月亮，最后我们靠委托人的昵称，找到了那把坐末班车的伞。想重读旧稿，这里有几条近路。</p>
+          </div>
+        </div>
+        <div class="journal-tools">
+          <div class="filters" role="group" aria-label="按内容筛选更新日志"></div>
+          <div class="journal-actions"><span role="status"></span><button type="button" aria-controls="history-list">全部展开</button></div>
+        </div>
+        <div class="notices" id="history-list"></div>
+        <a class="ink-link back-issue" href="../index.html#updates">回总站读海港小报 <span aria-hidden="true">→</span></a>
+      </section>
+    </div>
+    <aside class="further" aria-label="推荐分站">
+      <img src="../art/stats.jpg" alt="">
+      <div class="wrap"><span class="imprint" lang="en">Next stop　/　统计</span>
+        <p>印刷机停下，钟楼开始值夜。</p>
+        <a class="ink-link" href="../stats/index.html">去统计社看看深夜的群聊<span aria-hidden="true"> →</span></a>
+      </div>
+    </aside>
+  </main>
+  <footer class="wrap"><a href="../index.html#sites">← 回总站</a><a href="#top">回到顶部 ↑</a></footer>
+</body>
+</html>

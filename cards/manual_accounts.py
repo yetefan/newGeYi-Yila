@@ -2,6 +2,8 @@
 import base64
 import hashlib
 import json
+import os
+import re
 import secrets
 import sqlite3
 import time
@@ -15,6 +17,11 @@ from .manual import require, Illegal, Card
 
 COPIES = (4, 4, 3, 3, 2, 1)
 SESSION_TTL_SECONDS = 365 * 86400
+GROUP_LOGIN_TTL_SECONDS = 360
+
+
+def group_login_enabled():
+    return os.getenv("GEYI_GROUP_LOGIN") == "1"
 
 
 def digest(value):
@@ -28,8 +35,10 @@ def validate(ids, catalog, owned, rules=None):
     by_name = Counter(catalog[cid]["name"] for cid in ids if cid in catalog)
     fields = []
     stars = 0
-    if not 30 <= len(ids) <= 40:
-        errors.append("卡组需 30～40 张，含场地")
+    if len(ids) < 30:
+        errors.append(f"已有 {len(ids)} 张，还需 {30-len(ids)} 张（含场地）")
+    elif len(ids) > 40:
+        errors.append(f"最多 40 张，请移除 {len(ids)-40} 张")
     for cid, n in counts.items():
         a = catalog.get(cid)
         if not a:
@@ -47,17 +56,21 @@ def validate(ids, catalog, owned, rules=None):
         if not rules.get("limits", True):
             limit = COPIES[star-1]
         if by_name[name] > limit:
-            errors.append(name + (f" 最多 {limit} 张" if limit else " 已禁用"))
+            errors.append(name + (f" 已带 {by_name[name]} 张，最多 {limit} 张" if limit else " 已禁用，请移除"))
     if rules.get("budget",True) and stars > len(ids)*3:
-        errors.append(f"星级超出预算 {stars-len(ids)*3} 点")
+        errors.append(f"星级超出预算 {stars-len(ids)*3} 点（{stars}/{len(ids)*3}），请换低星卡")
     main = 0
-    if len(fields) != 1 or len(fields[0]["series"]) != 1:
-        errors.append("需要且只能有一张单系列场地")
+    if not fields:
+        errors.append("缺少场地，请加入 1 张单系列场地")
+    elif len(fields) > 1:
+        errors.append(f"有 {len(fields)} 张场地，只能保留 1 张")
+    elif len(fields[0]["series"]) != 1:
+        errors.append(f"「{fields[0]['name']}」不能确定主阵营，请换单系列场地")
     else:
         faction = fields[0]["series"][0]
         main = sum(faction in catalog.get(cid, {}).get("series", []) for cid in ids)
         if rules.get("faction",True) and main < 15:
-            errors.append(f"主阵营仅 {main} 张，至少 15 张")
+            errors.append(f"主阵营仅 {main} 张，还缺 {15-main} 张与场地同系列的卡")
     return dict(stars=stars, main=main, errors=list(dict.fromkeys(errors)))
 
 
@@ -70,11 +83,14 @@ def import_code(server, value):
     try:
         require(isinstance(value, str) and value.startswith("YL2.") and len(value) <= 16000, "卡组代码无效")
         s, ids = json.loads(base64.b64decode(value[4:], altchars=b"-_", validate=True))
-        require(s == server and isinstance(ids, list) and len(ids) <= 40 and
-                all(isinstance(x, str) and 0 < len(x) <= 128 for x in ids), "卡组代码或分区无效")
+        require(s == server, "卡组来自其他分区，请使用当前分区的分享代码")
+        require(isinstance(ids, list) and all(isinstance(x, str) and 0 < len(x) <= 128 for x in ids), "卡组代码格式有误")
+        require(len(ids) <= 40, f"导入了 {len(ids)} 张，最多 40 张")
         return ids
+    except Illegal:
+        raise
     except (ValueError, TypeError, RecursionError):
-        raise Illegal("卡组代码或分区无效") from None
+        raise Illegal("卡组代码不完整，请重新复制整段分享代码") from None
 
 
 class Accounts:
@@ -84,6 +100,9 @@ class Accounts:
         with self.db(auth=True, write=True) as db:
             db.execute("create table if not exists logins(hash text primary key, s text, u text, kind text, created real, expiry real)")
             db.execute("create table if not exists limits(bucket text primary key, until real, n integer)")
+            if group_login_enabled():
+                db.execute("""create table if not exists group_logins(
+                    browser text primary key, challenge text unique, u text, expiry real, approved integer default 0)""")
 
     @contextmanager
     def db(self, auth=False, write=False):
@@ -132,11 +151,68 @@ class Accounts:
             if who:
                 with self.db() as ledger:
                     self.player(ledger, who)
-                token = secrets.token_urlsafe(32)
                 db.execute("delete from logins where hash=?", (h,))
-                db.execute("insert into logins values(?,?,?,?,?,?)", (digest(token), *who, "session", now, now+SESSION_TTL_SECONDS))
-                return token
+                return self._session(db, who, now)
         raise Illegal("验证码无效或已过期")
+
+    def _session(self, db, who, now):
+        token = secrets.token_urlsafe(32)
+        db.execute("insert into logins values(?,?,?,?,?,?)", (digest(token), *who, "session", now, now+SESSION_TTL_SECONDS))
+        return token
+
+    def begin_group_login(self, user, client):
+        require(group_login_enabled(), "群聊登录未开放")
+        require(isinstance(user, str) and re.fullmatch(r"[1-9][0-9]{4,11}", user), "请填写自己的 QQ 号")
+        browser = secrets.token_urlsafe(32)
+        with self.db(auth=True, write=True) as db:
+            now = self.clock()
+            db.execute("delete from group_logins where expiry<=?", (now,))
+            db.execute("delete from limits where until<=?", (now,))
+            key = "group:"+digest(client)
+            db.execute("insert into limits values(?,?,1) on conflict(bucket) do update set n=n+1", (key, now+60))
+            require(db.execute("select n from limits where bucket=?", (key,)).fetchone()[0] <= 12, "请稍后再试")
+            for _ in range(8):
+                code = f"{secrets.randbelow(1000000):06d}"
+                if db.execute("insert or ignore into group_logins(browser,challenge,u,expiry) values(?,?,?,?)",
+                              (digest(browser), digest(code), user, now+GROUP_LOGIN_TTL_SECONDS)).rowcount:
+                    return browser, code
+            raise Illegal("请稍后再试")
+
+    def confirm_group_login(self, group, sender, code):
+        # 仅机器人接收的群消息可以确认。分区沿用 core.game 的默认共享规则。
+        require(group_login_enabled(), "群聊登录未开放")
+        with self.db(auth=True, write=True) as db:
+            key = (digest(code), sender)
+            if not db.execute("select 1 from group_logins where challenge=? and u=? and expiry>? and approved=0",
+                              (*key, self.clock())).fetchone():
+                return False
+            with self.db() as ledger:
+                row = ledger.execute("select s from groups where g=?", (group,)).fetchone()
+                if row and row[0] != "共享":
+                    return False
+                self.player(ledger, ("共享", sender))
+            return bool(db.execute("update group_logins set approved=1 where challenge=? and u=? and expiry>?",
+                                   (*key, self.clock())).rowcount)
+
+    def finish_group_login(self, browser, code):
+        require(group_login_enabled(), "群聊登录未开放")
+        require(browser and isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code), "请重新生成登录指令")
+        key = (digest(browser), digest(code))
+        query = "select u,approved from group_logins where browser=? and challenge=? and expiry>?"
+        # 等待期间只读。确认后在写事务中重新核对并一次性兑换。
+        with self.db(auth=True) as db:
+            row = db.execute(query, (*key, self.clock())).fetchone()
+            require(row, "登录指令已失效，请重新生成")
+            if not row[1]:
+                return None
+        with self.db(auth=True, write=True) as db:
+            who = ("共享", row[0])
+            with self.db() as ledger:
+                self.player(ledger, who)
+            now = self.clock()
+            require(db.execute("delete from group_logins where browser=? and challenge=? and expiry>? and approved=1",
+                               (*key, now)).rowcount, "登录指令已失效，请重新生成")
+            return self._session(db, who, now)
 
     def identify(self, token):
         with self.db(auth=True) as db:
@@ -190,15 +266,24 @@ class Accounts:
             info = self.profile(db, who)
             if op == "profile":
                 return info
-            ids = import_code(who[0], data["code"]) if op == "import" else data.get("ids")
-            require(isinstance(ids, list) and len(ids) <= 40 and
-                    all(isinstance(cid, str) and cid in info["cards"] for cid in ids), "存在未开放卡牌或超出 40 张")
-            result = validate(ids, info["cards"], {c for c,a in info["cards"].items() if a["count"]})
+            ids = import_code(who[0], data.get("code")) if op == "import" else data.get("ids")
+            require(isinstance(ids, list), "缺少卡组列表，请刷新后重试")
+            require(len(ids) <= 40, f"当前 {len(ids)} 张，卡组最多 40 张")
+            unavailable = [str(i) for i,cid in enumerate(ids, 1)
+                           if not isinstance(cid, str) or cid not in info["cards"]]
+            require(not unavailable, "第 "+"、".join(unavailable)+" 张卡已停用或未开放，请移除后重试")
+            rules = None
+            if op == "check" and data.get("rules") is not None:
+                # Only preview a room variant. Save and matchmaking still validate independently.
+                from .manual_modes import custom
+                rules = custom(data["rules"])
+            result = validate(ids, info["cards"], {c for c,a in info["cards"].items() if a["count"]}, rules)
             if op in ("check", "import"):
                 return dict(ids=ids, **result)
             require(op == "save", "未知操作")
             name = data.get("name")
-            require(isinstance(name, str) and 1 <= len(name.strip()) <= 36 and name.isprintable(), "卡组名称需 1～36 字")
+            require(isinstance(name, str) and name.strip(), "请先填写卡组名称")
+            require(len(name.strip()) <= 36 and name.isprintable(), "卡组名称最多 36 字，不能包含换行或控制字符")
             deck = data.get("deck")
             if deck:
                 require(isinstance(deck, str) and deck in info["decks"], "卡组不存在")

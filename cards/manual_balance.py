@@ -44,6 +44,21 @@ def check_cards(cards):
             raise ValueError(d["name"]+" · "+str(exc)) from exc
 
 
+# 图鉴 225 沿用原库的两张衍生牌，立绘、身材与标签在编译时读取。
+SHINJUKU = {
+    "五条悟": dict(
+        text="登场时免疫三次伤害。首次己方回合开始时，眩晕所有敌方随从一回合。己方回合结束时恢复自身3点生命。",
+        skills=["登场时｜免疫伤害｜自身｜持续=指定次数｜时长=3",
+                "己方回合开始｜施加状态｜敌方随从｜状态=眩晕｜每场上限=1",
+                "己方回合结束｜治疗｜自身｜数值=3｜每场上限=0"]),
+    "两面宿傩": dict(
+        text="攻击后对全体敌方随从造成3点伤害。每两次攻击后丢弃攻击最高的敌方随从，每场限一次。己方回合结束时恢复自身3点生命。",
+        skills=["攻击后｜随从伤害｜敌方随从｜数值=3｜每场上限=0",
+                "攻击后｜丢弃｜敌方随从｜选择=攻击最高｜数量=1｜每隔事件=2｜每场上限=1",
+                "己方回合结束｜治疗｜自身｜数值=3｜每场上限=0"]),
+}
+
+
 class Balance:
     def __init__(self, source, candidate, scratch):
         self.source = source.resolve(strict=True)
@@ -88,9 +103,11 @@ class Balance:
                     self.rows["token-"+name]=dict(name=key,series=[],star=1,token=True,limit=0,type="常规",definition=d)
                     self.images[key]=t["art"]
                     continue
-                if name not in ("给","契约魔兔","炼金魔像"):
+                if name not in ("给","契约魔兔","炼金魔像") and name not in SHINJUKU:
                     continue
                 d = dict(name=name, type="常规", cost=1, atk=t["atk"], hp=t["hp"])
+                if name in SHINJUKU:
+                    d.update(deepcopy(SHINJUKU[name]),tags=[tags[tag]["name"] for tag in t["tags"]])
                 self.rows["token-"+name] = dict(name=name,series=[],star=1,token=True,limit=0,type="常规",definition=d)
                 self.images[name] = t.get("art", self.images.get("给来"))
             require(all(db.execute("select 1 from art where id=?",(k,)).fetchone() for k in set(self.images.values())),

@@ -255,7 +255,7 @@ class DailyReportService:
         uid = msg.sender_id if mine else raw_id or mention
         now = datetime.now(BJ)
         yesterday = when in ('昨日', '昨天')
-        end = (now + timedelta(minutes=30)).date() - timedelta(days=int(yesterday))
+        end = (now + timedelta(hours=6, minutes=30)).date() - timedelta(days=int(yesterday))
         metric, unit = BOARDS[title]
         label = end.isoformat() + ('  ·  全天' if yesterday else now.strftime('  ·  截至 %H:%M'))
         data = dict(title=title, label=label, unit=unit)
@@ -302,17 +302,17 @@ class DailyReportService:
             if on and not self.enabled(key, msg.session.target_id):
                 return '本群已申请开启，受全局或群设置限制，日报和四个榜单仍关闭。'
             if on:
-                return '本群日报和四个榜单已开启，北京时间每天 23:30 截止统计并生成，次日 00:00 发送。'
+                return '本群日报和四个榜单已开启，北京时间每天 17:30 截止统计并生成，18:00 发送。'
             return '本群日报已关闭，停止记录和自动发送，四个榜单同步关闭。'
-        yesterday = (datetime.now(BJ).date() - timedelta(days=1)).isoformat()
+        yesterday = ((datetime.now(BJ) + timedelta(hours=6)).date() - timedelta(days=1)).isoformat()
         previous = self.store.get_report(key, yesterday) or {}
         states = {'sent': '已交给适配器发送', 'sending': '投递结果未知，已阻止自动重发',
                   'failed': '失败，等待自动重试', 'generated': '图片已生成', 'processing': '处理中'}
         if previous.get('state') == 'failed' and previous.get('next_attempt_at'):
             retry = datetime.fromtimestamp(previous['next_attempt_at'], BJ).strftime('%m-%d %H:%M')
             states['failed'] = ('发送' if previous.get('error') == 'adapter_rejected' else '生成') + '已失败 %d 次，预计 %s 后自动重试' % (previous['failures'], retry)
-        return ('本群日报：%s\n北京时间 23:30 换期，次日 00:00 发送，发「斗图榜」「字数榜」「消息榜」「闲人榜」看当天前五，加「昨日」看昨天。\n榜名前加「我的」看近七天。闲人榜按各项与当天最高值的比例计分，消息占50%%，字数占30%%，图片占20%%。\n'
-                '昨日：%s\n群管可发「伊菈本群日报开/关」。' % (
+        return ('本群日报：%s\n北京时间 17:30 换期，18:00 发送，发「斗图榜」「字数榜」「消息榜」「闲人榜」看当天前五，加「昨日」看昨天。\n榜名前加「我的」看近七天。闲人榜按各项与当天最高值的比例计分，消息占50%%，字数占30%%，图片占20%%。\n'
+                '最近一期：%s\n群管可发「伊菈本群日报开/关」。' % (
                     '开启' if self.enabled(key, msg.session.target_id) else '关闭',
                     states.get(previous.get('state'), '暂无可发送日报')))
 
@@ -325,7 +325,7 @@ class DailyReportService:
             self._delivery = threading.Thread(target=self._deliver_cached, name='daily-delivery', daemon=True)
             self._thread.start()
             self._delivery.start()
-        logger.info('每日群聊日报巡检已启动 | 北京时间 23:30 生成，00:00 发送 | enabled=%s', self.enabled())
+        logger.info('每日群聊日报巡检已启动 | 北京时间 17:30 生成，18:00 发送 | enabled=%s', self.enabled())
 
     def stop(self):
         self._stop.set()
@@ -382,15 +382,15 @@ class DailyReportService:
             logger.warning('日报奖励待重试 | %s', day)
 
     def _deliver_cached(self):
-        # A long editorial request must not block other groups at midnight.
+        # A long editorial request must not block other groups at publish_at.
         while not self._stop.is_set():
             clock = datetime.now(BJ)
             try:
                 if self._startup_recovered and self.enabled():
-                    self._dispatch(self.store.ready(clock.date().isoformat()), None)
+                    self._dispatch(self.store.ready((clock + timedelta(hours=6)).date().isoformat()), None)
             except Exception:
                 logger.exception('缓存日报投递巡检失败')
-            self._stop.wait(1 if clock.hour == 0 and clock.minute < 5 else min(30, 86400 - clock.hour*3600 - clock.minute*60 - clock.second - clock.microsecond/1e6))
+            self._stop.wait(1 if clock.hour == 18 and clock.minute < 5 else min(30, (64800 - clock.hour*3600 - clock.minute*60 - clock.second - clock.microsecond/1e6) % 86400))
 
     def _dispatch(self, items, now):
         for item in items:
@@ -428,10 +428,10 @@ class DailyReportService:
                 self._startup_recovered = True
             self._refresh_groups(checked_at)
             catchup = number(self.config, 'daily_report_catchup_days', 7, 1, 30)
-            oldest = (today - timedelta(days=catchup)).isoformat()
-            upper = (clock + timedelta(minutes=30)).date().isoformat()
+            oldest = (today - timedelta(days=catchup - int(clock.hour>=18))).isoformat()
+            upper = (clock + timedelta(hours=6, minutes=30)).date().isoformat()
             pending = {(item['session_key'], item['day']): item
-                       for item in self.store.ready(today.isoformat())}
+                       for item in self.store.ready((clock + timedelta(hours=6)).date().isoformat())}
             for item in self.store.pending_days(upper, oldest_day=oldest):
                 pending.setdefault((item['session_key'], item['day']), item)
             self._dispatch(pending.values(), now)
@@ -685,16 +685,22 @@ class DailyReportService:
                 if not result:
                     raise RuntimeError('日报图片绘制失败')
                 path = Path(result)
-            midnight = (datetime.fromisoformat(day).replace(tzinfo=BJ) + timedelta(days=1)).timestamp()
-            if not self.store.mark_generated(key, day, report, str(path), attempt=attempt, ready_at=midnight if (time.time() if now is None else now) < midnight else None):
+            publish_at = datetime.fromisoformat(day).replace(tzinfo=BJ, hour=18).timestamp()
+            if not self.store.mark_generated(key, day, report, str(path), attempt=attempt, ready_at=publish_at if (time.time() if now is None else now) < publish_at else None):
                 logger.warning('日报租约已被接管，丢弃过期结果 | %s | %s', key[-16:], day)
                 return
             if self._stop.is_set() or not self.enabled(key, session.target_id):
                 return
-            if (time.time() if now is None else now) < midnight:
+            if (time.time() if now is None else now) < publish_at:
                 return
             cards = getattr(self.runtime, 'cards', None)
             reward = cards is not None and bool(report.get('rankings'))
+            comics = getattr(self.runtime, 'comics', None)
+            if comics and (time.time() if now is None else now) <= publish_at + 300:
+                try:
+                    path = comics.daily_card(key, day, path)
+                except Exception:
+                    logger.warning('漫画附页不可用，保留原版日报')
             size = path.stat().st_size
             if not size:
                 raise ValueError('日报图片为空')

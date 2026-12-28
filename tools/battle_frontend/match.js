@@ -189,7 +189,7 @@ async function present(s){
   function landing(card){
     const lane=s.rows[1].some(c=>c.id===card.id)?1:card.owner===s.seat?2:0
     const index=s.rows[lane].findIndex(c=>c.id===card.id)
-    return index<0?null:slotCenter(lane,index,s.rows[lane].length)
+    return index<0?null:slotCenter(lane,index,s.rows[lane])
   }
   if(dismissCard && matchView.reveal?.id!==s.reveal?.id){
     await dismissCard(landing(matchView.reveal))

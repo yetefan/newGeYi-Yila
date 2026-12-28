@@ -103,6 +103,12 @@ def mulligan(v,p):
 
 
 def choose(v,p):
+    # 只有第二届含路线字段，首届及旧预设沿用原先的换牌、出价和站位。
+    expanded=p.get('route')
+    if expanded:
+        from .manual_tactics import Tactics, opening
+        if v.phase=='mulligan':
+            return opening(v,p)
     if v.phase=='mulligan':
         return mulligan(v,p)
     options=v.options
@@ -159,10 +165,15 @@ def choose(v,p):
     cover=any(c.guard and abs(v.rear.index(c)-v.rear.index(own))==1 for c in v.rear)
     # 费用曲线，避免剩下一点无法利用的费用而放弃可组合的两张牌。
     spend=[c for c in v.hand if options.get(c.i) and c.name not in bad]
+    if expanded:
+        tactics=Tactics(v,p,own,foe,friends,enemies,ready,face,free,life,target,danger,urgent,lethal,pope)
+        protect=tactics.protection(protect)
     best=0
     answer=dict(op='end')
     def offer(s,op,c,t=None,row=None,front=False):
         nonlocal best,answer
+        if expanded:
+            s+=tactics.adjust(c,t,op)
         if s<=best:
             return
         best=s
@@ -366,7 +377,7 @@ def choose(v,p):
                 val=sum(worth(u) for u in enemies if not u.protected)
                 if n=='进击的帝王':
                     val-=sum(worth(u) for u in friends if not u.protected)
-                if val<5:
+                if val<5 and not (expanded and pope and n=='反转仪式-终末钟鸣' and target<=5):
                     continue
             elif n in ('灾厄投放','反转仪式-荆棘圣冠','反转仪式-亵渎圣典'):
                 val=nfoes*(4 if n.endswith('圣典') else 3.3)

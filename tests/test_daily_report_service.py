@@ -1,9 +1,11 @@
 # -*- encoding: utf-8 -*-
 """Daily-report integration checks; all models, clocks and adapters are offline."""
-from datetime import datetime
+from contextlib import closing
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -22,7 +24,7 @@ from newGeYi.runtime.daily_report import BJ, DailyReportService, parse_json  # n
 
 DAY = '2026-11-23'
 START = datetime(2026, 11, 23, tzinfo=BJ).timestamp()
-MIDNIGHT = datetime(2026, 11, 24, tzinfo=BJ).timestamp()
+PUBLISH = datetime(2026, 11, 23, 18, tzinfo=BJ).timestamp()
 SESSION = SessionKey('bot-a', 'qq', 'onebot', 'group', '', '10001')
 
 class Settings:
@@ -86,14 +88,67 @@ class ServiceTests(unittest.TestCase):
         self.service = DailyReportService(self.runtime, self.tmp.name)
         self.runtime.store.set_setting('daily_report.enabled:'+SESSION.as_text(),'1')
 
-    def test_opt_in_required_for_collection_boards_and_midnight(self):
+    def test_dec29_reads_dec28_evening_after_legacy_midnight_delivery(self):
+        key = SESSION.as_text()
+        start = datetime(2026, 12, 28, 17, 30, tzinfo=BJ)
+        end = start + timedelta(days=1)
+        samples = [
+            ('before', start.timestamp() - .001), ('boundary', start.timestamp()),
+            ('late', start.timestamp() + 6*3600 - .001), ('old_cut', start.timestamp() + 6*3600),
+            ('midnight', start.timestamp() + 6.5*3600), ('last', end.timestamp() - .001),
+            ('tomorrow', end.timestamp()),
+        ]
+        store = self.service.store
+        for mid, ts in samples:
+            self.assertTrue(self.service.record(message(mid, received_at=ts, text='素材'+mid)))
+        previous = '2026-12-28'
+        current = '2026-12-29'
+        self.assertTrue(store.claim(key, previous))
+        self.assertTrue(store.mark_generated(key, previous, {'saved': '原稿'}, 'old.png'))
+        self.assertTrue(store.mark_sending(key, previous))
+        self.assertTrue(store.mark_sent(key, previous))
+        sent = store.get_report(key, previous)
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('PRAGMA user_version=1')
+            for mid, ts in samples:
+                legacy = (datetime.fromtimestamp(ts, BJ) + timedelta(minutes=30)).date().isoformat()
+                db.execute('UPDATE messages SET day=? WHERE message_id=?', (legacy, mid))
+            db.commit()
+        class Cutover(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 29, 0, 16, tzinfo=BJ)
+        with patch('newGeYi.storage.daily_report_store.datetime', Cutover):
+            self.service = DailyReportService(self.runtime, self.tmp.name)
+        store = self.service.store
+        self.assertEqual([x[0] for x in samples[1:-1]],
+                         [m['message_id'] for m in store.day_messages(key, current)])
+        self.assertEqual(['tomorrow'], [m['message_id'] for m in store.day_messages(key, '2026-12-30')])
+        self.assertEqual(sent, store.get_report(key, previous))
+        self.service.tick(end.timestamp() - .001)
+        self.assertIsNone(store.get_report(key, current))
+        self.service.tick(end.timestamp())
+        ready = store.get_report(key, current)
+        self.assertEqual('generated', ready['state'])
+        self.assertEqual(5, ready['report_json']['stats']['messages'])
+        self.assertTrue(Path(ready['image_path']).is_file())
+        self.assertFalse(self.adapter.calls)
+        self.service.tick(end.timestamp() + 1800)
+        DailyReportService(self.runtime, self.tmp.name).tick(end.timestamp() + 1810)
+        self.assertEqual(1, len(self.adapter.calls))
+        self.assertEqual(1, len(self.runtime.gateway.calls))
+        self.assertEqual('sent', store.get_report(key, current)['state'])
+        self.assertEqual(sent, store.get_report(key, previous))
+        self.assertEqual([], store.pending_rewards())
+
+    def test_opt_in_required_for_collection_boards_and_evening(self):
         self.runtime.store.values.clear()
         key=SESSION.as_text()
         self.adapter.get_group_list=lambda: {'active':True,'data':[{'id':'10001','name':'新群'}]}
         self.assertFalse(self.service.record(message()))
         for title in ('斗图榜','闲人榜','我的斗图榜','我的闲人榜'):
             self.assertIn('关闭',self.service.board(message(title),None))
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertEqual([],self.adapter.calls)
         self.assertEqual([],self.runtime.gateway.calls)
         self.runtime.permissions.is_group_admin=lambda msg:True
@@ -101,23 +156,23 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.service.record(message()))
         self.runtime.store.set_setting('group_disabled:'+key,'1')
         self.assertFalse(self.service.enabled(key,'10001'))
-        self.service.tick(MIDNIGHT+3600)
+        self.service.tick(PUBLISH+3600)
         self.assertEqual([],self.adapter.calls)
 
 
-    def test_midnight_end_to_end_real_png_and_restart_dedup(self):
+    def test_evening_end_to_end_real_png_and_restart_dedup(self):
         self.assertTrue(self.service.record(message()))
         self.assertFalse(self.service.record(message()))
-        self.service.record(message('late',received_at=MIDNIGHT-1800.001))
-        self.service.record(message('today',received_at=MIDNIGHT))
-        self.service.tick(MIDNIGHT-1800)
+        self.service.record(message('late',received_at=PUBLISH-1800.001))
+        self.service.record(message('today',received_at=PUBLISH))
+        self.service.tick(PUBLISH-1800)
         ready = self.service.store.get_report(SESSION.as_text(), DAY)
         self.assertEqual('generated', ready['state'])
         self.assertTrue(Path(ready['image_path']).is_file())
         self.service = DailyReportService(self.runtime, self.tmp.name)
-        self.service.tick(MIDNIGHT-.001)
+        self.service.tick(PUBLISH-.001)
         self.assertEqual([], self.adapter.calls)
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertEqual(1,len(self.adapter.calls))
         row = self.service.store.get_report(SESSION.as_text(), DAY)
         self.assertEqual('sent', row['state'])
@@ -131,9 +186,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(('group','10001'),args[:2])
         self.assertTrue(args[2].startswith('[CQ:image,file=file:///'))
         self.assertEqual({},kw)
-        self.service.tick(MIDNIGHT+5)
+        self.service.tick(PUBLISH+5)
         restarted = DailyReportService(self.runtime,self.tmp.name)
-        restarted.tick(MIDNIGHT+20)
+        restarted.tick(PUBLISH+20)
         self.assertEqual(1,len(self.adapter.calls))
         self.assertEqual(1,len(self.runtime.gateway.calls))
         report=row['report_json']
@@ -163,7 +218,7 @@ class ServiceTests(unittest.TestCase):
         self.runtime.config['daily_report_groups']=['10001']
         self.assertTrue(self.service.record(message()))
         self.runtime.config['daily_report_enabled']=False
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertFalse(self.adapter.calls)
 
     def test_each_group_has_its_own_report_and_original_bot(self):
@@ -172,7 +227,7 @@ class ServiceTests(unittest.TestCase):
         for session in [SESSION,other,missing]:
             self.runtime.store.set_setting("daily_report.enabled:"+session.as_text(),"1")
             self.service.record(message(session=session))
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertEqual({'10001','10002'},{call[0][1] for call in self.adapter.calls})
         self.assertIsNone(self.service.store.get_report(missing.as_text(),DAY))
         self.assertEqual(2,len(self.runtime.gateway.calls))
@@ -183,14 +238,14 @@ class ServiceTests(unittest.TestCase):
         gateway=self.runtime.gateway
         self.runtime.gateway=Mock()
         self.runtime.gateway.chat.return_value=ModelResult(False,error_code='offline')
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         row=self.service.store.get_report(SESSION.as_text(),DAY)
         self.assertEqual(('failed',1),(row['state'],row['failures']))
-        self.service.tick(MIDNIGHT+59)
+        self.service.tick(PUBLISH+59)
         self.assertEqual(1,self.runtime.gateway.chat.call_count)
         self.assertEqual([],self.adapter.calls)
         self.runtime.gateway=gateway
-        self.service.tick(MIDNIGHT+60)
+        self.service.tick(PUBLISH+60)
         self.assertEqual(1,len(self.adapter.calls))
         self.assertEqual('sent',self.service.store.get_report(SESSION.as_text(),DAY)['state'])
 
@@ -211,11 +266,11 @@ class ServiceTests(unittest.TestCase):
         self.runtime.gateway = Mock()
         self.runtime.gateway.chat.return_value = ModelResult(False, error_code='timeout')
         for offset in (0, 60, 180, 1079):
-            self.service.tick(MIDNIGHT+offset)
+            self.service.tick(PUBLISH+offset)
         self.assertEqual(self.runtime.gateway.chat.call_count, 3)
         self.runtime.gateway = real
-        self.service.tick(MIDNIGHT+1080)
-        self.service.tick(MIDNIGHT+1085)
+        self.service.tick(PUBLISH+1080)
+        self.service.tick(PUBLISH+1085)
         self.assertEqual(len(self.adapter.calls), 1)
         self.assertEqual(self.service.store.get_report(SESSION.as_text(), DAY)['attempts'], 4)
 
@@ -235,10 +290,10 @@ class ServiceTests(unittest.TestCase):
                 return ModelResult(False,error_code='timeout')
             return original(req, **kw)
         gateway.chat = fail_second
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertFalse(self.adapter.calls)
         gateway.chat = original
-        self.service.tick(MIDNIGHT+60)
+        self.service.tick(PUBLISH+60)
         self.assertEqual(sum(r.request_id=='daily-report-0-0' for r,_ in gateway.calls), 1)
         report = self.service.store.get_report(SESSION.as_text(), DAY)['report_json']
         self.assertEqual(report['rankings']['pictures'][0]['count'],2)
@@ -250,11 +305,11 @@ class ServiceTests(unittest.TestCase):
     def test_unknown_delivery_never_retried_after_restart(self):
         self.adapter.result=TimeoutError('response lost')
         self.service.record(message())
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         row=self.service.store.get_report(SESSION.as_text(),DAY)
         self.assertEqual('sending',row['state'])
         self.assertEqual('TimeoutError',row['error'])
-        DailyReportService(self.runtime,self.tmp.name).tick(MIDNIGHT+3601)
+        DailyReportService(self.runtime,self.tmp.name).tick(PUBLISH+3601)
         self.assertEqual(1,len(self.adapter.calls))
         with patch('newGeYi.runtime.daily_report.datetime') as clock:
             clock.now.return_value = datetime(2026,11,24)
@@ -263,7 +318,7 @@ class ServiceTests(unittest.TestCase):
     def test_live_clock_backoff_and_sent_at_follow_send_return(self):
         self.service.record(message())
         key = SESSION.as_text()
-        with patch('time.time', return_value=MIDNIGHT) as clock:
+        with patch('time.time', return_value=PUBLISH) as clock:
             def send(*args, **kwargs):
                 clock.return_value += 90
                 return self.adapter.result
@@ -274,22 +329,22 @@ class ServiceTests(unittest.TestCase):
                 self.service.tick()
             self.assertNotIn('secret-example', str(logs.output))
             self.assertIn('retcode=1', str(logs.output))
-            self.assertEqual(MIDNIGHT+150, self.service.store.get_report(key,DAY)['next_attempt_at'])
+            self.assertEqual(PUBLISH+150, self.service.store.get_report(key,DAY)['next_attempt_at'])
             self.service.tick()
             self.assertEqual(1, self.adapter.send.call_count)
-            clock.return_value = MIDNIGHT+150
+            clock.return_value = PUBLISH+150
             self.adapter.result = None
             self.service.tick()
-            self.assertEqual(MIDNIGHT+240, self.service.store.get_report(key,DAY)['sent_at'])
+            self.assertEqual(PUBLISH+240, self.service.store.get_report(key,DAY)['sent_at'])
             self.assertEqual(1, len(self.runtime.gateway.calls))
 
     def test_explicit_rejection_reuses_png_and_model_result(self):
         self.adapter.result={'status':'failed','retcode':1}
         self.service.record(message())
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertEqual('failed',self.service.store.get_report(SESSION.as_text(),DAY)['state'])
         self.adapter.result={'retcode':0}
-        self.service.tick(MIDNIGHT+60)
+        self.service.tick(PUBLISH+60)
         self.assertEqual(2,len(self.adapter.calls))
         self.assertEqual(1,len(self.runtime.gateway.calls))
         self.assertEqual(self.adapter.calls[0],self.adapter.calls[1])
@@ -297,21 +352,21 @@ class ServiceTests(unittest.TestCase):
     def test_lost_claim_prevents_send(self):
         self.service.record(message())
         with patch.object(self.service.store,'mark_sending',return_value=False):
-            self.service.tick(MIDNIGHT)
+            self.service.tick(PUBLISH)
         self.assertEqual([],self.adapter.calls)
 
     def test_cached_dispatch_and_reward_retry(self):
         self.runtime.cards = Mock()
         self.runtime.cards.report.side_effect = [False, True]
         self.service.record(message())
-        self.service.tick(MIDNIGHT - 1800)
+        self.service.tick(PUBLISH - 1800)
         with patch.object(self.service, '_summarize', side_effect=AssertionError), patch(
                 'newGeYi.runtime.daily_report.render_daily_report', side_effect=AssertionError):
             self.service._dispatch(self.service.store.ready(
-                datetime.fromtimestamp(MIDNIGHT, BJ).date().isoformat()), MIDNIGHT)
+                datetime.fromtimestamp(PUBLISH+21600, BJ).date().isoformat()), PUBLISH)
         self.assertEqual(len(self.adapter.calls), 1)
         self.assertEqual(len(self.service.store.pending_rewards()), 1)
-        self.service.tick(MIDNIGHT + 61)
+        self.service.tick(PUBLISH + 61)
         self.assertEqual(len(self.adapter.calls), 1)
         self.assertFalse(self.service.store.pending_rewards())
 
@@ -328,7 +383,7 @@ class ServiceTests(unittest.TestCase):
     def test_catchup_defaults_only_yesterday_and_skip_empty_groups(self):
         self.runtime.config['daily_report_catchup_days']=1
         self.service.record(message(received_at=START-86400))
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         self.assertEqual([],self.adapter.calls)
         self.assertEqual([],self.runtime.gateway.calls)
 
@@ -339,19 +394,19 @@ class ServiceTests(unittest.TestCase):
             {'id':'10001','name':'固定群一'}, {'id':'10002','name':'安静群'}]}
         self.service.record(message())
         self.service.record(message(session=SessionKey('bot-a','qq','onebot','group','','left-group')))
-        self.service.tick(MIDNIGHT+3600)
+        self.service.tick(PUBLISH+3600)
         self.assertEqual({'10001'},{x[0][1] for x in self.adapter.calls})
         self.assertEqual(1,len(self.runtime.gateway.calls))
         self.assertIsNone(self.service.store.get_report('bot-a:qq:onebot:group:-:10002',DAY))
-        self.service.tick(MIDNIGHT+3610)
+        self.service.tick(PUBLISH+3610)
         self.assertEqual(1,len(self.adapter.calls))
 
     def test_startup_recovers_interrupted_generation_without_waiting_lease(self):
         self.service.record(message())
         key=SESSION.as_text()
-        self.service.store.claim(key,DAY,now=MIDNIGHT,lease_seconds=3600)
+        self.service.store.claim(key,DAY,now=PUBLISH,lease_seconds=3600)
         restarted=DailyReportService(self.runtime,self.tmp.name)
-        restarted.tick(MIDNIGHT+10)
+        restarted.tick(PUBLISH+10)
         self.assertEqual('sent',restarted.store.get_report(key,DAY)['state'])
         self.assertEqual(1,len(self.adapter.calls))
 
@@ -359,7 +414,7 @@ class ServiceTests(unittest.TestCase):
         self.runtime.config.update(daily_report_chunk_chars=4000,daily_report_max_chunks=1)
         for i in range(80):
             self.service.record(message(str(i),text='讨论开团时间。'*80,received_at=START+i))
-        self.service.tick(MIDNIGHT)
+        self.service.tick(PUBLISH)
         row=self.service.store.get_report(SESSION.as_text(),DAY)
         self.assertEqual(80,row['report_json']['stats']['messages'])
         self.assertTrue(row['report_json']['sampled'])
@@ -372,7 +427,7 @@ class ServiceTests(unittest.TestCase):
         event=types.SimpleNamespace(base_info={'self_id':123456})
         raw='你好！[OP:image,file=x][CQ:image,file=y]'
         key=SESSION.as_text()
-        with patch('newGeYi.runtime.daily_report.time.time',return_value=MIDNIGHT-1801):
+        with patch('newGeYi.runtime.daily_report.time.time',return_value=PUBLISH-1801):
             self.assertTrue(self.service.record_self(SESSION,event,raw,'out1'))
             self.assertFalse(self.service.record_self(SESSION,event,raw,'out1'))
             self.assertFalse(self.service.record(message('echo',bot=True)))
@@ -380,7 +435,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(rows),1)
         for metric in ('pictures','characters'):
             self.assertEqual(rankings(rows)[metric],[dict(sender_id='123456',name='伊菈',count=2)])
-            self.assertEqual(daily_trend(self.service.store,key,'123456',metric,datetime.fromtimestamp(MIDNIGHT-1).date())[1][-1],2)
+            self.assertEqual(daily_trend(self.service.store,key,'123456',metric,datetime.fromtimestamp(PUBLISH-1).date())[1][-1],2)
         self.runtime.store.set_setting('daily_report.enabled:'+key,'0')
         self.assertFalse(self.service.record_self(SESSION,event,raw,'out2'))
 
@@ -389,9 +444,9 @@ class ServiceTests(unittest.TestCase):
         from newGeYi.routing.commands import CommandRouter
         from newGeYi.runtime.daily_report import daily_trend
         key = SESSION.as_text()
-        self.service.record(replace(message('p', received_at=START-1801, text='甲[OP:image,file=x]'),sender_id='12345'))
+        self.service.record(replace(message('p', received_at=START-23401, text='甲[OP:image,file=x]'),sender_id='12345'))
         self.service.record(message('other',received_at=START))
-        self.service.record(replace(message('t',received_at=MIDNIGHT,text='今天！[CQ:image,file=b][CQ:image,file=c]'),sender_id='12345'))
+        self.service.record(replace(message('t',received_at=PUBLISH,text='今天！[CQ:image,file=b][CQ:image,file=c]'),sender_id='12345'))
         for metric,expected in [('pictures',[1,0,2]), ('characters',[1,0,2])]:
             days,values,name = daily_trend(self.service.store,key,'12345',metric,datetime(2026,11,24).date())
             self.assertEqual(values,[None]*4+expected)
@@ -416,14 +471,14 @@ class ServiceTests(unittest.TestCase):
         for mid, uid, body, stamp in [
                 ('1','a','甲[CQ:image,file=x][OP:image,file=y]',START),
                 ('2','b','乙乙乙乙',START+1), ('3','b','[CQ:face,id=3]',START+2),
-                ('4','a','甲',MIDNIGHT)]:
+                ('4','a','甲',PUBLISH)]:
             self.service.record(replace(message(mid,received_at=stamp,text=body),sender_id=uid))
         boards=rankings(self.service.store.day_messages(key,DAY))
         self.assertEqual([x['count'] for x in boards['messages']],[2,1])
         self.assertEqual([x['count'] for x in boards['characters']],[4,1])
         self.assertEqual([x['count'] for x in boards['pictures']],[2])
         self.assertEqual([x['count'] for x in boards['leisure']],[80,52.5])
-        end=datetime.fromtimestamp(MIDNIGHT).date()
+        end=datetime.fromtimestamp(PUBLISH+21600, BJ).date()
         self.assertEqual(daily_trend(self.service.store,key,'a','leisure',end)[1][-2:],[52.5,80])
         self.assertEqual(daily_trend(self.service.store,key,'a','messages',end)[1][-2:],[1,1])
         rows=[dict(sender_id=str(i),char_count=i,image_count=i) for i in range(10)]

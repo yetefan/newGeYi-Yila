@@ -78,27 +78,34 @@ class MediaSender:
                 try:
                     self.send_images(action,dict(recipient,message=segments))
                     return
-                except UploadRejected:
-                    LOG.warning('LLBot 第 %s 次发图被拒',attempt)
-                    if not delay:
-                        raise
-                    sleep(delay)
                 except (OSError,ValueError,HTTPException) as exc:
-                    # An interrupted HTTP response can still mean QQ received the batch.
-                    LOG.warning('LLBot 第 %s 次发图回执不明 (%s)',attempt,type(exc).__name__)
+                    rejected = isinstance(exc, UploadRejected)
+                    if rejected:
+                        LOG.warning('LLBot 第 %s 次发图被拒',attempt)
+                    else:
+                        LOG.warning('LLBot 第 %s 次发图回执不明 (%s)',attempt,type(exc).__name__)
                     if delay:
                         sleep(delay)
+                    if rejected and not mention_sender:
+                        if not delay:
+                            raise
+                        continue
+                    # Card images: even an explicit rejection may precede a late delivery.
+                    # A history miss cannot establish that the group did not receive it.
                     try:
-                        delivered = self.delivered(msg,recipient,started,originals,batch)
+                        delivered = self.delivered(msg,recipient,started,originals,batch,check_sender=mention_sender)
                     except Exception:
                         raise TimeoutError('cannot confirm delivery') from None
                     if delivered:
                         LOG.info('图片服务从 LLBot 历史确认图片送达')
                         return
+                    if mention_sender:
+                        # A negative history query cannot disprove a delayed delivery.
+                        raise TimeoutError('card receipt uncertain, not resending') from exc
                     if not delay:
                         raise TimeoutError('unconfirmed final send') from exc
 
-    def delivered(self,msg,recipient,started,originals,batch):
+    def delivered(self,msg,recipient,started,originals,batch,*,check_sender=False):
         action = 'get_group_msg_history' if msg.is_group else 'get_friend_msg_history'
         rows = self.llbot(action,dict(recipient,count=100),12)['messages']
         bot = getattr(getattr(msg.event,'bot_info',None),'id',None)
@@ -112,7 +119,12 @@ class MediaSender:
                 continue
             if msg.is_group and str(row.get('group_id')) != str(recipient['group_id']):
                 continue
-            images = [d for kind,d in segments(row['message']) if kind=='image']
+            parts = list(segments(row['message']))
+            if check_sender and msg.is_group:
+                mentions = [str(d.get('qq') or d.get('id')) for kind,d in parts if kind=='at']
+                if str(msg.sender_id) not in mentions:
+                    continue
+            images = [d for kind,d in parts if kind=='image']
             if len(images) != len(batch):
                 continue
             keys = tuple(str(d.get('md5') or d.get('file','')).split('.')[0].lower() for d in images)

@@ -870,6 +870,13 @@ class LLMGateway:
                 budget = float(self._failover_cfg.get('total_timeout_seconds', 60) or 0)
             deadline = start + budget if budget > 0 else 0.0
             candidates = self._ordered_pairs(kind)
+            if getattr(req, 'vision_required', False):
+                capable = ('gemini', 'claude', 'gpt-4o', 'gpt-4.1', 'gpt-5', 'qwen-vl', 'qwen2.5-vl', 'qwen3-vl')
+                candidates = [pair for pair in candidates if any(name in pair[0].model.lower() for name in capable)]
+            order = getattr(req, 'provider_order', ())
+            if order:
+                ranks = {name: index for index, name in enumerate(order)}
+                candidates = sorted(candidates, key=lambda pair: ranks.get(pair[0].name, len(ranks)))
         if not candidates:
             return ModelResult(ok=False, error_code='no_provider',
                                error_message='未配置任何模型渠道')

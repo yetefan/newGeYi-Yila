@@ -55,6 +55,35 @@ class Adapted(unittest.TestCase):
         self.cmd({"反制":"arm","事件":"play"}.get(c.type,"deploy"),source=c.id,index=len(p.rear))
         return c
 
+    def test_shinjuku(self):
+        from cards.manual_balance import SHINJUKU
+        g=self.g
+        for name,atk,hp in [("五条悟",6,12),("两面宿傩",8,10)]:
+            g.catalog[name]=dict(name=name,atk=atk,hp=hp,type="常规",cost=1,**SHINJUKU[name])
+        other=self.unit_at(atk=2,hp=15)
+        self.play(225)
+        a,b=self.p.rear[-1],self.q.rear[-1]
+        self.assertEqual((a.name,b.name,other.atk),("五条悟","两面宿傩",2))
+        g.tick_modifiers(0)
+        self.assertEqual([a.absorb(4) for _ in range(4)],[0,0,0,4])
+        g.damage([(a,4)])
+        self.assertFalse(a.bonuses.get("免疫伤害次数"))
+        g.enqueue([a],lambda c:("己方回合结束",))
+        g.resolve()
+        self.assertEqual(a.hp,11)
+        g.enqueue([a],lambda c:("己方回合开始",))
+        g.resolve()
+        b.fresh=False
+        g.tick_modifiers(0)
+        self.assertEqual(g.permissions(b),(False,False))
+        g.tick_modifiers(1)
+        self.assertEqual(g.permissions(b),(True,True))
+        for n in (1,2):
+            g.enqueue([b],lambda c:("攻击后",))
+            g.resolve()
+            self.assertEqual(other.hp,15-3*n)
+            self.assertEqual(a in self.p.discard,n==2)
+
     def test_removal_and_previous(self):
         a=self.unit_at(1,atk=7,hp=8)
         self.play(100)

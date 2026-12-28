@@ -31,7 +31,7 @@ from .runtime import sponsors
 EVENT_NAME = 'newGeYi_WebUI'
 MAX_REQUEST_BYTES = 262144
 MAX_RESPONSE_BYTES = 900000
-WRITE_ACTIONS = {'config_save', 'config_reload', 'prompt_save',
+WRITE_ACTIONS = {'comic_write', 'config_save', 'config_reload', 'prompt_save',
                  'relationship_set_stage', 'relationship_reset',
                  'sponsor_update', 'sponsor_remove', 'session_companion_set'}
 
@@ -848,6 +848,17 @@ class Panel:
 
     def _dispatch(self, params):
         action = params.get('action')
+        if action in ('comic_read', 'comic_write'):
+            if not getattr(self.runtime, 'comics', None):
+                raise PanelError('此实例未启用漫画社')
+            if action == 'comic_write':
+                self._confirmed(params)
+            from .comics.admin import handle
+            try:
+                return handle(self.runtime.comics, params, action == 'comic_write')
+            except ValueError as exc:
+                from .comics.ledger import Refused
+                raise PanelError(str(exc) if isinstance(exc, Refused) else '漫画社参数无效') from None
         actions = {'overview': lambda: self._overview(), 'config_get': self.config_get,
                    'worldbook': self._worldbook,
                    'config_save': lambda: self._config_save(params),

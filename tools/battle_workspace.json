@@ -42,8 +42,9 @@
     "运行迁移演练.bat"
   ],
   "resources": {
-    "newGeYi/cards/manual_champions.py": "015e434fddeeca4943a13ca05bee08569107f6cb9e6db9ff5a1a172612e55faf",
-    "previews/星空战场/平衡候选.json": "24a235aa8801ee18b056c32d7bf16b9172da21b8b3f01e68a6d0a80737998939",
+    "newGeYi/cards/manual_champions.py": "bd5c5b85d7b386cfdd3ea79a30a475580eb2af0fa1a9429996e7955cde11f483",
+    "newGeYi/cards/manual_challengers.py": "65d57028bd3fe8c09551f5efd84bcc7c3489d380cfa04d66e1e96d824e78a85a",
+    "previews/星空战场/平衡候选.json": "64389d49033c1d7c6cfde6c1f29bea82ee731ed8ff27b77433d2f3627b716eb7",
     "previews/星空战场/fx/vendor/runtime.js": "988871b986a78e408947d5495cb38ca2783fe5b117985a0eb74fb76a52f47fb7",
     "previews/星空战场/astral.png": "3a442afbcbd384f34f994c5b3e25afffb7e4defcee1bce07a211d6130eb7a110",
     "previews/星空战场/music/BGM_001_v01.mp3": "822ddc32fd328d0ff371dfd70af58883f556693c9ae250d3e408b2ade62c49dc",
@@ -76,6 +77,8 @@
     "newGeYi/cards/assets/20.webp": "a61a6edde9777f7ccc107d6959cfa18329f251af52e0c07b0df6af5fc331abcf",
     "newGeYi/cards/assets/21.webp": "530aefa72355f24203348b11a50cd0296192d8b08db984a1231d74f7ba8f01bc",
     "newGeYi/cards/assets/astrolabe.png": "dd8e345880fd6d941aa4a6f44f65c75f8af5a82ba8003092638bd41ad350f068",
+    "newGeYi/cards/assets/menu-collection.png": "72dd4763ceb3304b787c04c87df38cdc00f4be3bc4b1535361748305e2e845c4",
+    "newGeYi/cards/assets/menu-duel.png": "75921480f3e128be47aac3a89e4ad2573a0bf53fae8a7e7e3d7d803b3c71ce4b",
     "newGeYi/cards/assets/pack.ico": "1306e2c35b5a2cf1115ca2b5cb36b579ab8603ff739bed26cf79ea1371fde39a",
     "newGeYi/press/aquila.png": "ecd20b1d37cc99f0b1bf01f6b59a9b0e22a4d24493f69eb530327e4176f4b998",
     "newGeYi/press/automaton.webp": "c6819bce84052af95172977c299d238baefba21d0215617912b3042e68be3e65",
@@ -113,6 +116,7 @@
     "newGeYi/press/stellaris_unity.png": "e945f59191b2dd2d66f847aa13fbb233966e504f0426c8d6e5888dcbc47a8196",
     "newGeYi/press/super_earth.jpg": "45a49a11233d995ea6de1a9db1c06374da69d7d81e9b565e882268e2a19c4a67",
     "newGeYi/press/terminids.webp": "64a92e16dac51b47eec91884c309764f68b598587e894f8c85f8da3e2577126f",
-    "newGeYi/press/Xiaolai-Regular.ttf": "e2f68daf0e72777a8cf58bc83de1b98634b251e537ddbfca24b0ae50d1802da2"
+    "newGeYi/press/Xiaolai-Regular.ttf": "e2f68daf0e72777a8cf58bc83de1b98634b251e537ddbfca24b0ae50d1802da2",
+    "newGeYi/cards/assets/discovery-words.json": "eee303c8949968d3404ebc1244d3270e6e7a0a7f2cf216a5431134bf1530481c"
   }
 }

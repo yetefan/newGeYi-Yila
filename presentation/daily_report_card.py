@@ -509,13 +509,13 @@ def render_board(data, dest):
             put(draw,285,y+26,short(item['name'],30,435),30,WHITE)
             put(draw,990,y+23,f"{item['count']:,} {unit}",34,PINK,align='right')
         hint = ('各项按本群当日最高值折算    ·    消息 50%    字数 30%    图片 20%'
-                if unit == '分' else '每天 23:30 重新统计    ·    发「昨日'+title+'」看上期')
+                if unit == '分' else '每天 17:30 重新统计    ·    发「昨日'+title+'」看上期')
         put(draw,550,height-177,hint,21,DIM,align='center')
     else:
         values, days = data['values'], data['days']
         peak = max((v or 0 for v in values), default=0)
         total = round(sum(v or 0 for v in values), 2)
-        footer = '空缺表示当天没有群消息记录' if None in values else '每天 23:30 换期    ·    北京时间'
+        footer = '空缺表示当天没有群消息记录' if None in values else '每天 17:30 换期    ·    北京时间'
         img, draw = sheet(title+'  ·  个人趋势', '近七天    /    '+data['label'], 1000, footer)
         draw.rounded_rectangle((76,223,1024,359),16,fill='#211720',outline=EDGE,width=2)
         _avatar(img,(105,250,82),data.get('avatar_path',''),data['name'])

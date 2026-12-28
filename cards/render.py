@@ -447,76 +447,9 @@ def canvas(cfg, title, w, h):
 
 
 def menu(cfg, title, text):
-    from pathlib import Path
+    from .menu_sheet import draw_menu
 
-    _, *groups, _ = text.split("\n\n")
-    battle = title == "战斗菜单"
-    with Image.open(Path(__file__).parent / "assets" / "astrolabe.png") as art:
-        im = ImageOps.fit(art.convert("RGB"), (2400, 1440))
-    d = ImageDraw.Draw(im, "RGBA")
-    ink, gold, accent = "#e6edf0", "#f4ce88", "#6ce0d4"
-
-    def put(x, y, word, size, color=ink, family="微软雅黑", limit=712, center=False):
-        d.text(
-            (x, y),
-            word,
-            font=fit_font(word, limit, size, family),
-            fill=color,
-            anchor="mm" if center else "lm",
-        )
-
-    d.rectangle((0, 0, 2400, 1440), fill=(4, 13, 28, 58))
-    for x in [0, 1580]:
-        d.rectangle((x, 0, x + 820, 1440), fill=(3, 16, 34, 223))
-        edge = 819 if not x else x
-        d.line((edge, 0, edge, 1440), gold, 3)
-    for i, part in enumerate(groups):
-        x = 54 if i < 3 else 1632
-        y = 124 + i % 3 * 446
-        heading, *rows = part.splitlines()
-        name = heading.split("｜")[0]
-        put(x, y, f"{i + 1:02d}", 39, accent, "英文")
-        put(x + 82, y, name, 52, gold, "中宋")
-        end = x + 100 + len(name) * 52
-        d.line((end, y, x + 702, y), gold, 2)
-        d.polygon(
-            [(x + 697, y), (x + 704, y - 7), (x + 711, y), (x + 704, y + 7)], gold
-        )
-        for j, row in enumerate(rows):
-            put(x, y + 78 + j * min(68, 310 // max(1, len(rows) - 1)), row, 40)
-    for y in range(1440):
-        d.line(
-            (822, y, 1578, y),
-            fill=(2, 16, 30, int(240 * max(0, 1 - y / 380, (y - 980) / 460))),
-        )
-    put(1200, 103, "伊菈卡牌", 108, "#fff4d5", "中宋", center=True)
-    put(
-        1200,
-        216,
-        ("战 斗" if battle else "收 藏") + "   ·   指 令 手 册",
-        43,
-        gold,
-        center=True,
-    )
-    put(
-        1200,
-        1170,
-        "直接发送「" + ("我的卡组" if battle else "卡牌包 001") + "」",
-        48,
-        "#ffedc5",
-        "粗体",
-        center=True,
-    )
-    put(1200, 1263, "A 查系列，001 查单卡", 37, center=True)
-    put(
-        1200,
-        1340,
-        "抽卡收藏请发「卡牌菜单」" if battle else "组卡与对战请发「战斗菜单」",
-        37,
-        accent,
-        center=True,
-    )
-    return im
+    return draw_menu(title, text)
 
 
 def directory_sheet(cfg, title, text):

@@ -13,7 +13,7 @@ def visible(game, seat):
         b = c.bonuses
         slots.append(Piece(i,c.name,c.owner==seat,c.type,c.cost or 0,c.atk or 0,c.hp or 0,
             c.shield,c.reduce+b.get('减伤',0),c.guard,c.fresh,c.attacks,tuple(c.tags),c.silent,
-            bool(c.immune or b.get('免疫') or b.get('免疫伤害')),bool(b.get('禁攻')),
+            bool(c.immune or b.get('免疫') or b.get('免疫伤害') or b.get('免疫伤害次数')),bool(b.get('禁攻')),
             b.get('易伤',0),bool(c.indestructible or b.get('免疫消灭')),c.maximum or 0,
             c.skill['cost'] if c.skill else 0,bool(b.get('登场行动'))))
     opts={}

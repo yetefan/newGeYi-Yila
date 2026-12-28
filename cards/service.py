@@ -104,6 +104,20 @@ class Cards:
         if not msg.is_group or msg.sender_is_bot:
             return False
         raw = msg.raw_text or ""
+        if not chat and os.getenv("GEYI_GROUP_LOGIN") == "1":
+            match = re.fullmatch(r"伊菈登录 +([0-9]{6})", raw.strip())
+            if match:
+                # 不回显指令或玩家状态，也不进入聊天、奖励和记忆流程。
+                try:
+                    from .manual_accounts import Accounts
+                    from .manual import Illegal
+                    try:
+                        Accounts(self.root).confirm_group_login(str(msg.session.target_id), str(msg.sender_id), match[1])
+                    except Illegal:
+                        pass
+                except Exception:
+                    log.warning("群聊登录暂不可用")
+                return True
         parts = parse(raw)
         if bool(parts) == chat:
             return False
@@ -191,7 +205,17 @@ class Cards:
                     if res.get("public") and not res.get("marks"):
                         badge = ""
                     entries.append((a, sources[key], label, code, badge))
-            self.deliver(msg, cfg, res, entries, raw, header, scene, templates)
+            try:
+                self.deliver(msg, cfg, res, entries, raw, header, scene, templates)
+            except OSError:
+                if not (parts and parts[0] in ("抽卡", "十连抽", "全部抽卡") and res.get("draw")):
+                    raise
+                # The draw committed before rendering. Never repeat the draw or its upload.
+                log.warning("抽卡已结算，图片未确认送达，改发文字结果")
+                names = "、".join(a["name"] for a, *_ in entries[:10])
+                more = "等" if len(entries) > 10 else ""
+                self.media.say(msg, f"已抽 {len(entries)} 张，获得 {names}{more}。\n"
+                               "图片未确认送达，可发「抽卡结果」重看，不再扣次数。")
         except Exception:
             log.exception("卡牌处理失败")
             if parts:

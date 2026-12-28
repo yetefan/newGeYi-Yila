@@ -294,6 +294,10 @@ class Engine(unittest.TestCase):
                 x.settle()
                 if op in ["召唤", "复制随从", "复活"]:
                     self.assertGreater(len(x.units()), 2)
+                elif op == "丢弃":
+                    self.assertFalse(target["alive"])
+                    self.assertEqual(target["discarded"], x.round)
+                    self.assertEqual(len(x.grave[1]), 1)
                 elif op in ["消灭", "牺牲"]:
                     self.assertFalse(target["alive"])
                 elif op in ["抽牌", "检索"]:

@@ -60,6 +60,11 @@ class Card:
     def absorb(self, amount):
         if not amount or self.bonuses.get("免疫") or self.immune or self.bonuses.get("免疫伤害"):
             return 0
+        for block in self.damage_blocks:
+            if block.remaining:
+                block.remaining -= 1
+                self.bonuses["免疫伤害次数"] -= 1
+                return 0
         amount = max(0, amount+self.bonuses.get("易伤", 0)-self.reduce-self.bonuses.get("减伤", 0))
         blocked = min(amount, self.shield)
         # 局面自带的护盾先于后来获得的各层。
@@ -77,6 +82,7 @@ class Card:
         require(type(self.front_deploy) is bool and (not self.front_deploy or self.type in TYPES),"前线部署仅适用随从")
         self.arrival = self.applied = 0
         self.layers = []
+        self.damage_blocks = []
         self.attacked_first = False
         self.fallen = self.spent = False
         self.effects = compile_effects(self.skills, self.type)
@@ -608,12 +614,18 @@ class Match(Resolution):
         p, foe = self.sides[seat], self.sides[1-seat]
         now = self.clock()
         pause = self.phase in ("reveal", "animation")
+        def face(c):
+            # 初始牌组的定义不含星级。只为可见牌面补齐展示信息，不改对局中的卡牌。
+            data = asdict(c)
+            if not c.star:
+                data["star"] = self.catalog.get(c.name, {}).get("star", 0)
+            return data
         def cards(row):
-            return [asdict(c) for c in row]
+            return [face(c) for c in row]
         return dict(rules=VERSION, version=self.version+self.private[seat], phase=self.phase, seat=seat,
                     active=self.active, first=self.first, turn=self.turn, result=self.result,
                     locked=p.locked and self.active==seat, timed=self.timed, ready=p.ready, seconds=max(0, self.remaining if pause else self.deadline-now),
-                    hand=[dict(asdict(c), armed=True) if c.id in p.armed else asdict(c) for c in p.hand], handCount=len(foe.hand), mana=p.mana, cap=p.cap,
+                    hand=[dict(face(c), armed=True) if c.id in p.armed else face(c) for c in p.hand], handCount=len(foe.hand), mana=p.mana, cap=p.cap,
                     enemyCap=foe.cap, counts=[len(p.deck), len(foe.deck)],
                     rows=[cards(foe.rear), cards(self.front), cards(p.rear)],
                     discard=[cards(foe.discard), cards(p.discard)],

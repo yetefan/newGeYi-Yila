@@ -228,6 +228,7 @@ class Runtime:
         # 旁白（沉浸篇章的 GM）：任务走上面的串行调度器，用前台模型组（kind='narrator'）
         self.narrator = NarratorService(self)
         self.daily_report = optional_service(self, 'daily', '.daily_report', 'DailyReportService', root)
+        self.comics = optional_service(self, 'comics', '..comics.service', 'Studio', root)
         # 日报独立持久化，不受聊天上下文/记忆窗口裁剪影响。
         # 私聊主动搭话（心动及以上偶尔主动找人、升段事件半小时后的第一次尝试）：启动时按开关创建并拉起线程
         self.private_active = None
@@ -427,7 +428,7 @@ class Runtime:
             self.cross_plugin_observer = install_cross_plugin_observer(self)
         except Exception:  # noqa: BLE001
             logger.exception('挂载跨插件消息感知钩子失败')
-        for name in ('shrimp', 'cards', 'daily_report'):
+        for name in ('shrimp', 'cards', 'daily_report', 'comics'):
             service = getattr(self, name, None)
             if service is not None:
                 try:
@@ -441,6 +442,8 @@ class Runtime:
             return
         self._closed = True
         self.backups.stop.set()
+        if getattr(self, 'comics', None):
+            self.comics.halt.set()
         if getattr(self, "cards", None) is not None:
             self.cards.stop.set()
         if self.life:
@@ -846,6 +849,8 @@ class Runtime:
                     note(self, msg, '本群其他机器人过滤规则')
                     return
             # 管理命令不进入聊天上下文；普通消息到达即写旁观窗口与记忆缓冲
+            if getattr(self, 'comics', None) and self.comics.route(msg):
+                return
             if getattr(self, 'shrimp', None) and self.shrimp.route(msg):
                 return
             cards = getattr(self, "cards", None)

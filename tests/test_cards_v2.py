@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -48,16 +49,19 @@ class PhaseTwo(unittest.TestCase):
             for i in [4, 0]:
                 g.receive("2", self.ids[i], "管理员")
             self.assertEqual(
-                list(g.player("1")["book"]["codes"].values()), ["A1", "A2", "B1"]
+                list(g.player("1")["book"]["codes"].values()), ["004", "001", "005"]
             )
-            self.assertEqual(ask(g, "2", "卡牌包 b1")["entries"][0][0], self.ids[0])
-            self.assertFalse(ask(g, "2", "卡牌包 @1 A1")["entries"])
-            ask(g, "1", "展示卡牌 A1")
-            self.assertEqual(ask(g, "2", "卡牌包 @1 A")["entries"][0][0], self.ids[3])
-            self.assertTrue(ask(g, "2", "卡牌包 @1 a1")["public"])
+            self.assertEqual(ask(g, "2", "卡牌包 001")["entries"][0][0], self.ids[0])
+            self.assertFalse(ask(g, "2", "卡牌包 @1 004")["entries"])
+            ask(g, "1", "展示卡牌 004")
+            series = g.index["series"]["0"]
+            self.assertEqual(ask(g, "2", "卡牌包 @1 " + series)["entries"][0][0], self.ids[3])
+            self.assertTrue(ask(g, "2", "卡牌包 @1 004")["public"])
             ask(g, "1", "卡牌隐私 开")
-            self.assertFalse(ask(g, "2", "卡牌包 @1 A1")["entries"])
-            for name in [self.ids[3], g.cards[self.ids[3]]["num"], "A100", "@1 A1"]:
+            self.assertFalse(ask(g, "2", "卡牌包 @1 004")["entries"])
+            self.assertEqual(ask(g, "1", "卡牌原图 004")["original"], self.ids[3])
+            self.assertIn("统一数字编号", ask(g, "1", "卡牌包 A1")["text"])
+            for name in ["999", "A100", "@1 004"]:
                 self.assertFalse(ask(g, "1", "卡牌原图 " + name).get("original"))
             for i in range(3, 28):
                 g.cfg["series"][str(i)] = {"enabled": True, "name": str(i)}
@@ -74,41 +78,44 @@ class PhaseTwo(unittest.TestCase):
                 )
                 g.receive("1", c, "管理员")
             self.assertEqual(letter(27), "AA")
-            self.assertEqual(ask(g, "1", "卡牌包 aa1")["entries"][0][0], c)
+            code = g.index["cards"][c]
+            self.assertTrue(code.isdecimal())
+            self.assertEqual(ask(g, "1", "卡牌包 " + code)["entries"][0][0], c)
+            self.assertEqual(ask(g, "1", "卡牌包 " + g.index["series"]["27"])["entries"][0][0], c)
         with game(self.path) as g:
-            self.assertEqual(g.player("1")["book"]["codes"][c], "AA1")
+            self.assertEqual(g.player("1")["book"]["codes"][c], code)
 
     def test_lock_trade_and_history(self):
         with game(self.path) as g:
             x = g.receive("1", self.ids[0], "抽卡")
             g.receive("1", self.ids[1], "抽卡")
             g.receive("2", self.ids[5], "抽卡")
-            ask(g, "1", "卡牌锁定 A1,A999")
+            ask(g, "1", "卡牌锁定 001,999")
             self.assertFalse(any(t["locked"] for t in g.items("1")))
-            req = ask(g, "1", "卡牌交换 A1 @2 A1")
+            req = ask(g, "1", "卡牌交换 001 @2 006")
             self.assertIn("测试0 起点 ×1 首现", req["text"])
             self.assertIn("测试5 奇点 ×1", req["text"])
             key = req["text"].split("确认交换 ")[1][:10]
-            ask(g, "1", "卡牌锁定 a1")
-            self.assertFalse(ask(g, "1", "卡牌赠送 A1 @2")["entries"])
-            self.assertFalse(ask(g, "1", "卡牌交换 A1 @2 A1")["entries"])
-            self.assertIn("解锁", ask(g, "1", "市场登记 A1 换 A2")["text"])
+            ask(g, "1", "卡牌锁定 001")
+            self.assertFalse(ask(g, "1", "卡牌赠送 001 @2")["entries"])
+            self.assertFalse(ask(g, "1", "卡牌交换 001 @2 006")["entries"])
+            self.assertIn("解锁", ask(g, "1", "市场登记 001 换 002")["text"])
             with self.assertRaises(Rule):
                 g.confirm("2", key, True, "交换")
             ask(g, "1", "创建卡组 测试")
-            ask(g, "1", "卡组添加 A1,A2")
+            ask(g, "1", "卡组添加 001,002")
             self.assertEqual(len(g.player("1")["decks"]["测试"]), 2)
-            ask(g, "1", "卡组删除 A2,A333")
+            ask(g, "1", "卡组删除 002,333")
             self.assertEqual(len(g.player("1")["decks"]["测试"]), 2)
-            self.assertTrue(ask(g, "1", "卡牌属性 a1")["entries"])
-            ask(g, "1", "卡牌解锁 A1")
+            self.assertTrue(ask(g, "1", "卡牌属性 001")["entries"])
+            ask(g, "1", "卡牌解锁 001")
             g.confirm("2", key, True, "交换")
             self.assertEqual(g.items("2")[0]["mark"], x["mark"])
-            self.assertEqual(g.player("2")["book"]["codes"][self.ids[0]], "B1")
+            self.assertEqual(g.player("2")["book"]["codes"][self.ids[0]], "001")
             for cmd in [
-                "卡牌包 A1",
-                "卡牌属性 A1",
-                "卡牌原图 A1",
+                "卡牌包 001",
+                "卡牌属性 001",
+                "卡牌原图 001",
                 "卡牌 测试0",
                 "卡牌原图 测试0",
             ]:
@@ -117,9 +124,9 @@ class PhaseTwo(unittest.TestCase):
             self.assertEqual(g.player("1")["decks"]["测试"], [self.ids[1]])
             g.receive("1", self.ids[2], "管理员")
             g.receive("1", self.ids[0], "管理员")
-            self.assertEqual(g.player("1")["book"]["codes"][self.ids[2]], "A3")
-            self.assertEqual(g.player("1")["book"]["codes"][self.ids[0]], "A1")
-            self.assertTrue(ask(g, "1", "卡牌包 A1")["entries"])
+            self.assertEqual(g.player("1")["book"]["codes"][self.ids[2]], "003")
+            self.assertEqual(g.player("1")["book"]["codes"][self.ids[0]], "001")
+            self.assertTrue(ask(g, "1", "卡牌包 001")["entries"])
 
     def test_market_and_gift(self):
         with game(self.path) as g:
@@ -127,14 +134,14 @@ class PhaseTwo(unittest.TestCase):
             g.receive("1", self.ids[0], "抽卡")
             g.receive("1", self.ids[2], "管理员")
             g.player("2")
-            ask(g, "1", "卡牌锁定 A1/首次发现")
+            ask(g, "1", "卡牌锁定 001/首次发现")
             self.assertEqual(sum(r["locked"] for r in g.items("1")), 1)
-            ask(g, "1", "市场登记 A1 换 A2")
+            ask(g, "1", "市场登记 001 换 003")
             self.assertEqual(len(ask(g, "2", "卡牌市场")["entries"]), 1)
-            ask(g, "1", "卡牌锁定 A1")
+            ask(g, "1", "卡牌锁定 001")
             self.assertFalse(ask(g, "2", "卡牌市场")["entries"])
-            ask(g, "1", "卡牌解锁 A1/普通")
-            res = ask(g, "1", "卡牌赠送 A1 @2")
+            ask(g, "1", "卡牌解锁 001/普通")
+            res = ask(g, "1", "卡牌赠送 001 @2")
             key = res["text"].split("确认赠送 ")[1][:10]
             self.assertIn("完成", ask(g, "2", "确认赠送 " + key)["text"])
             self.assertTrue(any(r["i"] == x["i"] and r["locked"] for r in g.items("1")))
@@ -161,6 +168,35 @@ class PhaseTwo(unittest.TestCase):
             db.close()
         with game(self.path) as g:
             self.assertEqual(g.player("9")["book"], before)
+
+    def test_battle_menu_actions_and_login(self):
+        with game(self.path) as g:
+            for enabled in ("0", "1"):
+                with patch.dict("os.environ", GEYI_MANUAL_LOGIN=enabled, GEYI_GROUP_LOGIN="0"):
+                    menu = ask(g, "1", "战斗菜单")
+                self.assertEqual(menu["title"], "战斗菜单")
+                text = menu["text"]
+                for phrase in ("星海对决", "好友约战", "人机练习", "随机匹配", "自定义房间",
+                               "我的卡组 → 新建", "复制邀请链接", "加入房间", "延迟观战",
+                               "对战档案 → 战斗记录 → 回放", "群聊组卡", "群聊对战"):
+                    self.assertIn(phrase, text)
+                for private in ("伊菈对战登录", "伊菈对战卡组"):
+                    self.assertEqual(private in text, enabled == "1")
+                for group in text.split("\n\n"):
+                    if group.startswith(("群聊组卡", "群聊对战")):
+                        for row in group.splitlines()[1:]:
+                            for cmd in row.split("　"):
+                                self.assertTrue(parse(cmd), cmd)
+                self.assertEqual(sheet(g.cfg, menu["title"], text).size, (2880, 1840))
+                for phrase in ("自动出牌", "30～40", "起手", "场地生命", "手牌上限", "主阵营"):
+                    self.assertNotIn(phrase, text)
+            with patch.dict("os.environ", GEYI_GROUP_LOGIN="1"):
+                group_menu = ask(g, "1", "战斗菜单")["text"]
+                self.assertIn("6 分钟内将指令发到本群", group_menu)
+                self.assertNotIn("私聊", group_menu)
+            cards = ask(g, "1", "卡牌菜单")["text"]
+            for phrase in ("卡牌赠送 001 @群友", "许愿 033", "市场登记 001 换 033"):
+                self.assertIn(phrase, cards)
 
     def test_images(self):
         with game(self.path) as g:

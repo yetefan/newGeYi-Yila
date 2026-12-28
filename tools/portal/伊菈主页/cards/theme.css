@@ -1,0 +1,16 @@
+.guide-head{justify-content:space-between}
+body:has(dialog[open]){overflow:hidden}
+dialog{width:min(620px,92vw);max-height:88dvh;padding:0 34px 30px;border:1px solid #dbbb8266;background:#101c35;color:#e5ecfa;box-shadow:0 20px 85px #0009;overscroll-behavior:contain}
+dialog::backdrop{background:#040919c9;backdrop-filter:blur(7px)}
+.guide-head{padding:24px 0 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#101c35}
+.guide-head h2{font-size:27px;margin:0}
+#close{color:var(--gold);font:29px Georgia;width:36px;height:36px}
+dialog ol{padding-left:26px;margin:20px 0}
+dialog li{padding-left:8px;margin-top:17px}
+dialog li::marker{font:italic 20px Georgia;color:var(--gold)}
+dialog li b{color:#fae2b9;font-family:var(--serif);font-size:19px}
+dialog li p,.end{font-size:15px;color:#becde5}
+.end{border-top:1px solid var(--line);padding-top:18px;color:var(--gold)}
+@media(max-width:720px){
+  dialog{padding:0 20px 20px}.guide-head h2{font-size:23px}.guide-head{padding:16px 0 12px}
+}

@@ -28,9 +28,9 @@ FLAGS |= {"免疫","状态免疫","攻击策略","伤害转移"}
 TIMED |= FLAGS
 NO_VALUE |= FLAGS | {"空白出牌","跳过回合","无法行动","变形","丢弃","强制攻击","驱散","共同分摊","外卡免疫","汇总攻击"}
 REF["变形"]="衍生随从"
-UNIT_STATUSES = frozenset(("强壮", "虚弱", "狂暴", "冻结", "流血", "腐蚀"))
+UNIT_STATUSES = frozenset(("强壮", "虚弱", "狂暴", "冻结", "眩晕", "流血", "腐蚀"))
 STATUS = {d["name"]: d for d in v2.presets().values() if d["name"] in {
-    "中毒", "燃烧", "再生", "虚弱", "强壮", "重甲", "狂暴", "冻结", "禁疗", "易伤", "流血", "诅咒", "腐蚀"}}
+    "中毒", "燃烧", "再生", "虚弱", "强壮", "重甲", "狂暴", "冻结", "眩晕", "禁疗", "易伤", "流血", "诅咒", "腐蚀"}}
 
 
 def check(ok, msg):
@@ -78,6 +78,9 @@ def parse(line, kind):
     if "等待" in args:
         check(when=="己方回合开始" and kind in UNITS,"等待仅限随从己方回合开始")
         effect["wait"]=number(args.pop("等待"),1,1000)
+    if "每隔事件" in args:
+        check(when=="攻击后" and kind in UNITS,"每隔事件仅限随从攻击后")
+        effect["interval"]=number(args.pop("每隔事件"),1,1000)
     if "生命阈值" in args:
         check(when=="打出时","生命阈值仅用于打出时")
         effect["thresholdHP"]=number(args.pop("生命阈值"),1,99)
@@ -182,11 +185,12 @@ def parse(line, kind):
         duration = args.pop("持续", default)
         if duration in ("永久", "立即"):
             duration = "整场"
-        check(duration in ("本回合", "指定回合数", "整场", "来源存活"), "持续方式未适配")
+        check(duration in ("本回合", "指定回合数", "整场", "来源存活") or
+              (duration=="指定次数" and op=="免疫伤害"), "持续方式未适配")
         check(duration != "来源存活" or kind in (*UNITS, "场地"), "来源存活需要场上来源")
         check(when != "常驻" or duration == "来源存活", "常驻光环只随来源存活")
         effect["duration"] = duration
-        if duration == "指定回合数":
+        if duration in ("指定回合数","指定次数"):
             span = STATUS[effect["status"]]["turns"] if op == "施加状态" else 1
             effect["span"] = number(args.pop("时长", str(span)), 1, 1000)
     v = {}

@@ -40,6 +40,7 @@ Thumbs.db
 # 私有资源、部署数据和本地验收记录
 /cards/assets/
 /cards/manual_champions.py
+/cards/manual_challengers.py
 /press/*.png
 /press/*.jpg
 /press/*.webp
@@ -63,3 +64,5 @@ frozen-rules.json
 *.tar.gz
 backup/
 backups/
+/tools/portal/伊菈主页/art/
+/tools/portal/伊菈总站交付/伊菈总站-双击打开.html

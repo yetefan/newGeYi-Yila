@@ -39,7 +39,7 @@ class Candidates(unittest.TestCase):
                 now=0
                 g=Match.__new__(Match)
                 g.setup(1,lambda:now,self.cards)
-                for token in ("给","契约魔兔","炼金魔像","奶龙·寄生"):
+                for token in ("给","契约魔兔","炼金魔像","奶龙·寄生","五条悟","两面宿傩"):
                     g.catalog[token]=dict(name=token,type="常规",cost=1,atk=1,hp=1)
                 g.active=0
                 g.turn=4

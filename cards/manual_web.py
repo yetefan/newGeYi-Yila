@@ -10,13 +10,14 @@ from http.cookies import SimpleCookie, CookieError
 from urllib.parse import urlsplit
 
 from .manual import Illegal, require
-from .manual_accounts import Accounts, SESSION_TTL_SECONDS
+from .manual_accounts import Accounts, SESSION_TTL_SECONDS, GROUP_LOGIN_TTL_SECONDS, group_login_enabled
 from .manual_durable import DurableRooms
 from .manual_history import History, encode
 from .manual_editions import fingerprint, verify
 
 BASE = "/preview/board/"
 COOKIE = "__Host-Yila"
+PENDING = "__Host-YilaPending"
 LOG = logging.getLogger("battle")
 
 
@@ -41,7 +42,10 @@ def assets(web):
     board = board.replace('<script src="demo.js"></script>',
         '<script src="demo.js" data-match></script><script src="/connection.js"></script><script src="match.js"></script>')
     require('data-match' in board and 'data-live' in board,"战场资源版本不兼容")
-    data = {"/":(page("lobby.html").encode(),"text/html; charset=utf-8"),BASE:(board.encode(),"text/html; charset=utf-8")}
+    lobby = page("lobby.html")
+    if group_login_enabled():
+        lobby = lobby.replace("data-live data-balance", "data-live data-balance data-group-login")
+    data = {"/":(lobby.encode(),"text/html; charset=utf-8"),BASE:(board.encode(),"text/html; charset=utf-8")}
     for path in ["lobby.css","lobby.js","connection.js","style.css","archive.js"]:
         data["/"+path] = ((web/path).read_bytes(),"text/javascript" if path.endswith(".js") else "text/css")
     for path in ["scene.css","hud.css","match.css","astral.png","demo.js","match.js","audio.js",
@@ -141,20 +145,33 @@ class Site:
             require(isinstance(body,dict))
             op=body.get("op")
             with self.lock:
-                if op!="login":
-                    who=self.accounts.identify(token)
-                    require(who[0]=="共享","此分区暂未开放")
-                    if op!="logout":
-                        with self.accounts.db() as db:
-                            self.accounts.player(db,who)
-                            if op in ("profile","check","save","import","create","join","rematch"):
-                                self.refresh(db)
-                data=self.hub.handle(token,env.get("HTTP_X_DEVICE",""),body,client)
-                if op in ("login","logout"):
+                if op=="groupBegin":
+                    browser,code=self.accounts.begin_group_login(body.get("qq"),client)
+                    headers.append(("Set-Cookie",f"{PENDING}={browser}; Max-Age={GROUP_LOGIN_TTL_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict"))
+                    return result(dict(code=code,expiresIn=GROUP_LOGIN_TTL_SECONDS))
+                if op=="groupPoll":
+                    browser=cookies[PENDING].value if PENDING in cookies else ""
+                    value=self.accounts.finish_group_login(browser,body.get("code"))
+                    if not value:
+                        return result(dict(pending=True))
+                    data=dict(token=value)
+                else:
+                    if op!="login":
+                        who=self.accounts.identify(token)
+                        require(who[0]=="共享","此分区暂未开放")
+                        if op!="logout":
+                            with self.accounts.db() as db:
+                                self.accounts.player(db,who)
+                                if op in ("profile","check","save","import","create","join","rematch"):
+                                    self.refresh(db)
+                    data=self.hub.handle(token,env.get("HTTP_X_DEVICE",""),body,client)
+                if op in ("login","logout","groupPoll"):
                     value=data.pop("token","")
                     if value and self.accounts.identify(value)[0]!="共享":
                         self.accounts.logout(value)
                         raise Illegal("此分区暂未开放")
+                    if PENDING in cookies:
+                        headers.append(("Set-Cookie",f"{PENDING}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict"))
                     headers.append(("Set-Cookie",f"{COOKIE}={value}; Max-Age={SESSION_TTL_SECONDS if value else 0}; Path=/; Secure; HttpOnly; SameSite=Lax"))
                     data["ok"]=True
             return result(data)

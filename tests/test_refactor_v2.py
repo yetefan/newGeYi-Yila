@@ -97,7 +97,8 @@ class V2(unittest.TestCase):
             ids = fixtures.Cards().fill(g)
             for i, card in enumerate(ids[:6]):
                 word = f'词{i}!'
-                entry, = g.discover('1', word, rng)
+                # Each discovery starts a per-player wait across all cards.
+                entry, = g.discover('1' if not i else str(10+i), word, rng)
                 self.assertEqual('secret', entry['mark'])
                 cycle = g.seen('discover:v2:' + card)
                 self.assertEqual(cycle['chance'], RULES[i+1][1][1])
@@ -118,6 +119,8 @@ class V2(unittest.TestCase):
             trade = g.trade('1', '2', next(x['i'] for x in g.items('1') if x['c'] == ids[0])).split('确认赠送 ')[1][:10]
             g.confirm('2', trade, True, '赠送')
         with game(self.root, now=start + timedelta(days=3, minutes=5)) as g:
+            self.assertFalse(g.discover('1', '词0!', rng))  # gift restarted the card cooldown
+        with game(self.root, now=start + timedelta(days=6, minutes=5)) as g:
             self.assertFalse(g.discover('2', '词0!', rng))
             entry, = g.discover('1', '词0!', rng)
             self.assertFalse(entry['first_discovery'])
@@ -128,6 +131,8 @@ class V2(unittest.TestCase):
         with game(self.root / 'cards') as g:
             c = fixtures.Cards().fill(g)[0]
             g.receive('1', c, '发现')
+            # Recreate an old ledger that predates both cooldown records.
+            g.q("delete from once where s=? and k in (?,?)",g.s,'discover:v2:'+c,'discover:personal:1')
             g.q('update found set ts=NULL')
         with game(self.root / 'cards') as g:
             rng = Mock()

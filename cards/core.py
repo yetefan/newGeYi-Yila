@@ -259,6 +259,8 @@ class Game:
             r["c"]: json.loads(r["body"])
             for r in self.q("select c,body from cards where s=?", s)
         }
+        from .discovery import apply_words
+        apply_words(self.cards)
         self.refresh_index()
         self.found = {
             r["c"]: dict(r) for r in self.q("select * from found where s=?", s)
@@ -490,7 +492,7 @@ class Game:
                     m.get("card"),
                 )
 
-    def receive(self, u, c, source, i=None, pity=0, protected=False):
+    def receive(self, u, c, source, i=None, pity=0, protected=False, *, discovery_rng=None):
         a = self.cards[c]
         p = self.player(u)
         new = c not in p["known"]
@@ -540,6 +542,8 @@ class Game:
             "source": source,
         }
         self.log(u, source, **entry)
+        from .discovery import acquired
+        acquired(self, u, c, source, discovery_rng or secrets.SystemRandom())
         self.progress(u)
         return entry
 

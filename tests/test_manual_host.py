@@ -16,7 +16,8 @@ from cards.manual_editions import encode, fingerprint
 from cards.manual_history import History
 from cards.manual_modes import spectate
 from cards import manual_roster
-from cards.manual_web import Site, origin_host, assets, COOKIE
+from cards.manual_accounts import Accounts
+from cards.manual_web import Site, origin_host, assets, COOKIE, PENDING
 
 
 class Modes(RoomCase):
@@ -93,61 +94,89 @@ class Modes(RoomCase):
         self.assertFalse(self.hub.by_user)
 
     def mock_roster(self):
-        # 玩家继续用原夹具。另给五套人机专属测试牌，确保无需玩家持有。
+        # 玩家继续用原夹具。另给两届人机专属测试牌，确保无需玩家持有。
         with self.accounts.db() as db:
             catalog = self.accounts.catalog(db, "共享")
-        def card(name, kind, **stats):
-            catalog[name] = dict(name=name, type=kind, star=2, series=["测试"],
+        def card(name, kind, faction, **stats):
+            catalog[name] = dict(name=name, type=kind, star=2, series=[faction],
                                  definition=dict(name=name, type=kind, **stats))
             return name
-        allies = [card(f"随从{i}", "常规", atk=1, hp=2, cost=1) for i in range(8)]
-        roster = [dict(id=i, name=f"人机{i}", ids=[card(f"基地{i}", "场地")] + (allies*4)[:29],
-                       profile=dict(example=i)) for i in range(1, 6)]
-        edition = SimpleNamespace(CHAMPIONS=roster, REVISION="test-v1", RULES=fingerprint(encode(catalog)))
+        def group(faction, numbers):
+            allies = [card(f"{faction}随从{i}", "常规", faction, atk=1, hp=2, cost=1) for i in range(8)]
+            return [dict(id=i, name=f"人机{i}", ids=[card(f"基地{i}", "场地", faction)] + (allies*4)[:29],
+                         profile=dict(example=i)) for i in numbers]
+        roster = group("测试", manual_roster.ORIGINAL)
+        newcomers = []
+        for i, series in enumerate(manual_roster.SERIES, 1):
+            for bot in group(series, [i*1000+n for n in range(1, 6)]):
+                bot["profile"].update(series=i, route="siege", wing="armor")
+                newcomers.append(bot)
+        rules = fingerprint(encode(catalog))
+        edition = SimpleNamespace(CHAMPIONS=roster, REVISION="test-v1", RULES=rules)
+        second = SimpleNamespace(CHAMPIONS=newcomers, REVISION="test-v2", RULES=rules)
         self.enterContext(patch.object(self.accounts, "catalog", side_effect=lambda *a: deepcopy(catalog)))
-        self.enterContext(patch.object(manual_roster, "_edition", return_value=edition))
-        return catalog, edition
+        self.enterContext(patch.object(manual_roster, "_edition", side_effect=lambda new=False: second if new else edition))
+        return catalog, edition, second
 
     def test_ai_validates_whole_roster_before_draw(self):
-        catalog, edition = self.mock_roster()
+        catalog, edition, second = self.mock_roster()
         with patch.object(manual_roster, "draw_champion") as draw:
-            catalog["随从1"]["series"].append("群友系列")
+            catalog["测试随从1"]["series"].append("群友系列")
             with self.assertRaisesRegex(Illegal, "卡池版本"):
                 self.create(kind="ai")
             for series in ("群友系列", "圣夜颂歌"):
-                catalog["随从1"]["series"][-1] = series
-                edition.RULES = fingerprint(encode(catalog))
+                catalog["测试随从1"]["series"][-1] = series
+                edition.RULES = second.RULES = fingerprint(encode(catalog))
                 with self.assertRaisesRegex(Illegal, "禁用卡"):
                     self.create(kind="ai")
-            catalog["随从1"]["series"].pop()
-            edition.RULES = fingerprint(encode(catalog))
+            catalog["测试随从1"]["series"].pop()
+            catalog["基地6005"]["definition"]["tags"] = ["圣诞"]
+            edition.RULES = second.RULES = fingerprint(encode(catalog))
+            with self.assertRaisesRegex(Illegal, "禁用卡"):
+                self.create(kind="ai")
+            catalog["基地6005"]["definition"].pop("tags")
+            edition.RULES = second.RULES = fingerprint(encode(catalog))
+            with patch.object(second, "CHAMPIONS", second.CHAMPIONS[:-1]):
+                with self.assertRaisesRegex(Illegal, "分组名单"):
+                    self.create(kind="ai")
+            last = second.CHAMPIONS[-1]
+            with patch.dict(last, ids=second.CHAMPIONS[-2]["ids"]):
+                with self.assertRaisesRegex(Illegal, "卡组重复"):
+                    self.create(kind="ai")
+            with patch.dict(last, ids=second.CHAMPIONS[0]["ids"]):
+                with self.assertRaisesRegex(Illegal, "分组与场地"):
+                    self.create(kind="ai")
             edition.CHAMPIONS[-1]["ids"].pop()
             with self.assertRaisesRegex(Illegal, "标准构筑"):
                 self.create(kind="ai")
             draw.assert_not_called()
 
     def test_bot_independent_and_rematch(self):
-        _, edition = self.mock_roster()
+        _, edition, second = self.mock_roster()
         draw = self.enterContext(patch.object(manual_roster, "draw_champion",
-                                             side_effect=edition.CHAMPIONS[:2]))
+                                             side_effect=[edition.CHAMPIONS[0], second.CHAMPIONS[-1]]))
+        expected = edition.CHAMPIONS[0]["profile"]
         def command(game, seat, profile):
-            self.assertEqual((seat, profile), (1, {"example": 1}))
+            self.assertEqual((seat, profile), (1, expected))
             return dict(op="mulligan", ids=[]) if game.phase == "mulligan" else dict(op="end")
         self.enterContext(patch.dict("sys.modules", {"cards.manual_bot_view": SimpleNamespace(command=command)}))
         def reopen():
             return DurableRooms(self.accounts, History(self.accounts, "pvp"), lambda: self.now)
         self.hub = reopen()
-        self.id=self.create(kind="ai")["matchId"]
+        self.assertEqual(self.call(0, "profile")["botCount"], 35)
+        self.id=self.create(kind="ai", bot_id=6005)["matchId"]
+        draw.assert_called_once_with(edition.CHAMPIONS + second.CHAMPIONS)
         room = self.hub.by_user[self.users[0]]
         self.assertNotEqual(room.game.snapshot[0], room.game.snapshot[1])
-        self.assertEqual(room.game.sides[1].home.name, "基地1")
+        self.assertEqual(room.game.sides[1].home.name, "基地136")
         self.assertTrue(all("star" not in card for card in room.game.snapshot[1]))
         with patch.object(edition, "REVISION", "test-v2"):
             with self.assertRaisesRegex(Illegal, "不兼容"):
                 reopen()
-        self.hub = reopen()
+        with patch.object(second, "CHAMPIONS", []):
+            self.hub = reopen()
         loaded = self.hub.by_user[self.users[0]]
-        self.assertEqual((loaded.bot_id, loaded.bot_revision), (1, "test-v1"))
+        self.assertEqual((loaded.bot_id, loaded.bot_revision), (136, "test-v1"))
         self.assertEqual(loaded.game.snapshot, room.game.snapshot)
         self.assertEqual(draw.call_count, 1)
         self.battle(0,command=dict(op="mulligan",ids=[],version=0,request="start"))
@@ -162,8 +191,15 @@ class Modes(RoomCase):
         self.assertFalse(self.call(0,"history")["records"])
         self.assertNotEqual(self.call(0,"rematch")["matchId"],self.id)
         self.assertEqual(draw.call_count, 2)
-        self.assertEqual(loaded.game.sides[1].home.name, "基地2")
-        self.assertEqual(loaded.bot_profile, {"example": 2})
+        self.assertEqual(loaded.game.sides[1].home.name, "基地6005")
+        expected = second.CHAMPIONS[-1]["profile"]
+        self.assertEqual(loaded.bot_profile, expected)
+        restored = reopen().by_user[self.users[0]]
+        self.assertEqual((restored.bot_id, restored.bot_revision), (6005, "test-v2"))
+        self.assertEqual(restored.bot_profile, loaded.bot_profile)
+        self.assertEqual(draw.call_count, 2)
+        with self.assertRaisesRegex(Illegal, "不兼容"):
+            manual_roster.restore(6005, edition.REVISION, edition.RULES)
 
     def test_queue_widen(self):
         with patch("cards.manual_rooms.strength",side_effect=[0,5]):
@@ -233,24 +269,32 @@ class Modes(RoomCase):
         self.battle(i,command=dict(op="end",version=g.version+g.private[i],request="end"))
         self.assertIn("events",self.battle(1-i,**args))
 
-    def test_login_cookie_and_logout(self):
+    def post_api(self,body,cookie=""):
         app=Site.__new__(Site)
         app.host="test.invalid"
         app.origin="https://test.invalid"
         app.lock=threading.Lock()
         app.accounts=self.accounts
         app.hub=self.hub
+        raw=json.dumps(body).encode()
+        env=dict(REMOTE_ADDR="127.0.0.1",HTTP_HOST=app.host,HTTP_X_BATTLE_HTTPS="1",
+                 HTTP_X_BATTLE_CLIENT="127.0.0.1",REQUEST_METHOD="POST",PATH_INFO="/api",
+                 HTTP_ORIGIN=app.origin,HTTP_COOKIE=cookie,HTTP_X_DEVICE="test-device",
+                 CONTENT_LENGTH=str(len(raw)),CONTENT_TYPE="application/json")
+        env["wsgi.input"]=io.BytesIO(raw)
+        headers=[]
+        response=b"".join(app(env,lambda status,h:headers.extend(h)))
+        cookies=SimpleCookie()
+        for key,value in headers:
+            if key=="Set-Cookie":
+                cookies.load(value)
+        return json.loads(response),cookies
+
+    def test_login_cookie_and_logout(self):
         def post(body,cookie=""):
-            raw=json.dumps(body).encode()
-            env=dict(REMOTE_ADDR="127.0.0.1",HTTP_HOST=app.host,HTTP_X_BATTLE_HTTPS="1",
-                     HTTP_X_BATTLE_CLIENT="127.0.0.1",REQUEST_METHOD="POST",PATH_INFO="/api",
-                     HTTP_ORIGIN=app.origin,HTTP_COOKIE=cookie,HTTP_X_DEVICE="test-device",
-                     CONTENT_LENGTH=str(len(raw)),CONTENT_TYPE="application/json")
-            env["wsgi.input"]=io.BytesIO(raw)
-            headers={}
-            response=b"".join(app(env,lambda status,h:headers.update(h)))
-            self.assertEqual(json.loads(response),{"ok":True})
-            return SimpleCookie(headers["Set-Cookie"])[COOKIE]
+            result,cookies=self.post_api(body,cookie)
+            self.assertEqual(result,{"ok":True})
+            return cookies[COOKIE]
         self.now+=60
         signed=post(dict(op="login",code=self.accounts.issue(self.users[0])))
         self.assertEqual(signed["max-age"],"31536000")
@@ -262,6 +306,63 @@ class Modes(RoomCase):
         self.assertEqual(cleared.value,"")
         with self.assertRaises(Illegal):
             self.accounts.identify(signed.value)
+
+    @patch.dict("os.environ",GEYI_GROUP_LOGIN="0")
+    def test_group_login_disabled(self):
+        self.assertIn("problem",self.post_api(dict(op="groupBegin",qq=self.users[0][1]))[0])
+        self.assertNotIn(b"data-group-login",assets(ROOT/"previews"/"星空战场")["/"][0])
+
+    @patch.dict("os.environ",GEYI_GROUP_LOGIN="1")
+    def test_group_login_binding_and_single_use(self):
+        self.accounts=Accounts(self.root,lambda:self.now)
+        user=self.users[0][1]
+        data,cookies=self.post_api(dict(op="groupBegin",qq=user))
+        self.assertEqual(data["expiresIn"],360)
+        self.assertRegex(data["code"],r"^[0-9]{6}$")
+        pending=cookies[PENDING]
+        self.assertEqual(pending["max-age"],"360")
+        self.assertTrue(pending["httponly"] and pending["secure"])
+        self.assertEqual(pending["samesite"],"Strict")
+        cookie=PENDING+"="+pending.value
+        code=data["code"]
+        poll=dict(op="groupPoll",code=code)
+        with self.accounts.db(write=True) as db:
+            db.execute("insert into servers values('其他','{}',1)")
+            db.execute("insert into groups values('9','其他')")
+        self.assertFalse(self.accounts.confirm_group_login("9",user,code))
+        self.assertFalse(self.accounts.confirm_group_login("8",self.users[1][1],code))
+        self.assertIn("problem",self.post_api(dict(op="groupConfirm",code=code),cookie)[0])
+        self.assertEqual(self.post_api(poll,cookie)[0],dict(pending=True))
+        self.now+=359
+        self.assertTrue(self.accounts.confirm_group_login("8",user,code))
+        self.assertFalse(self.accounts.confirm_group_login("8",user,code))
+        self.assertIn("problem",self.post_api(dict(op="login",code=code))[0])
+        for bad in ("",PENDING+"=other"):
+            self.assertIn("problem",self.post_api(poll,bad)[0])
+        result,signed=self.post_api(poll,cookie)
+        self.assertEqual(result,dict(ok=True))
+        self.assertEqual(signed[PENDING]["max-age"],"0")
+        self.assertEqual(signed[COOKIE]["max-age"],"31536000")
+        self.assertEqual(self.accounts.identify(signed[COOKIE].value),self.users[0])
+        self.assertIn("problem",self.post_api(poll,cookie)[0])
+
+    @patch.dict("os.environ",GEYI_GROUP_LOGIN="1")
+    def test_group_login_deadline_and_freeze(self):
+        a=Accounts(self.root,lambda:self.now)
+        user=self.users[0][1]
+        browser,code=a.begin_group_login(user,"local")
+        _,late=a.begin_group_login(user,"local")
+        self.assertTrue(a.confirm_group_login("8",user,code))
+        self.now+=360
+        self.assertFalse(a.confirm_group_login("8",user,late))
+        with self.assertRaises(Illegal):
+            a.finish_group_login(browser,code)
+        browser,code=a.begin_group_login(user,"local")
+        self.assertTrue(a.confirm_group_login("8",user,code))
+        with a.db(write=True) as db:
+            db.execute("update players set body=? where u=?",(json.dumps(dict(freeze=True)),user))
+        with self.assertRaises(Illegal):
+            a.finish_group_login(browser,code)
 
     def test_host_gate(self):
         for url in ("http://example.test","https://name:secret@example.test","https://a/b","https://a?x","https://a#x"):

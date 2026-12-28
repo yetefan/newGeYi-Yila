@@ -67,6 +67,8 @@ class ModelRequest:
     cancel_event: Any = field(default=None, compare=False, repr=False)
     single_attempt: bool = False
     total_timeout_seconds: float | None = None
+    provider_order: tuple = ()
+    vision_required: bool = False
 
 
 @dataclass(frozen=True)

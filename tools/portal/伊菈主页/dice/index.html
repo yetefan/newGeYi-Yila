@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>跑团骰娘 · ILDA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../portal.css">
+  <link rel="stylesheet" href="../branch.css">
+  <script defer src="../branches.js"></script>
+  <script defer src="../branch.js"></script>
+  <link rel="stylesheet" href="../edition.css">
+</head>
+<body id="top" data-branch="dice">
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="../index.html" aria-label="伊菈总站">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="25" fill="none" stroke="currentColor"/>
+          <path fill="currentColor" d="M37 12a20.8 20.8 0 1 0 15 27A18.7 18.7 0 0 1 37 12"/>
+          <path fill="#fff6e3" d="M39 13Q40 26 52 28Q40 29 39 42Q37 29 26 28Q37 26 39 13M54 5l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+          <ellipse cx="32" cy="34" rx="33" ry="9" transform="rotate(-32 32 34)" fill="none" stroke="currentColor"/>
+        </svg>
+        <span lang="en">ILDA</span>
+      </a>
+      <nav aria-label="直达分站">
+        <a href="../index.html">总站</a>
+        <a href="../chat/index.html">聊天机器人</a>
+        <a href="#top" aria-current="page">跑团骰娘</a>
+        <a href="../press/index.html">出版社</a>
+        <a href="../stats/index.html">统计社</a>
+        <a href="../cards/index.html">卡牌社</a>
+        <a href="../comics/index.html">漫画社</a>
+      </nav>
+      <a class="jump" href="../index.html#sites">回总站 ↑</a>
+    </div>
+  </header>
+  <main>
+    <div class="hero subhero">
+      <img class="horizon" src="../art/dice.jpg" alt="" fetchpriority="high">
+      <div class="wrap welcome">
+        <span class="overline imprint" lang="en">ILDA　/　TABLETOP</span>
+        <h1>跑团骰娘</h1>
+        <p id="intro">提灯照到一扇很久没人开过的门。把人物卡放在手边，听主持人讲完眼前的景象，再让骰子滚过桌面。</p>
+        <div class="actions"><a class="explore" href="#guide">入门指南　↓</a><a href="#commands" class="quick">查找指令　↗</a></div>
+      </div>
+    </div>
+    <div class="chapter-bar"><div class="wrap bookmarks" role="navigation" aria-label="跑团骰娘栏目">
+      <a href="#guide">入门指南</a><a href="#commands">指令速查</a><a href="#reading">桌边剧场</a><a href="#feature">跑团日志</a><a href="#faq">常见问题</a><a href="#history">更新日志</a>
+    </div></div>
+    <div class="wrap chapters">
+      <noscript>请启用 JavaScript 查看完整分站内容。</noscript>
+      <section class="spread" id="opening" aria-labelledby="salutation">
+        <figure class="print">
+          <div class="mount"><img src="../art/dicepath.jpg" width="1216" height="832" alt="银发旅人提起灯笼，在幽深的林间回望身后的石门"></div>
+          <figcaption>旧书库北门　·　灯芯还够烧一个钟头</figcaption>
+        </figure>
+        <div class="prose">
+          <span class="imprint" lang="en">Beyond the forest</span>
+          <h2 id="salutation">在第一声骰响之前</h2>
+          <p>从码头出发，沿着溪流向北走。等到鞋上沾满苔藓，眼前终于露出一排石柱。书库已经荒废了很多年，门口却放着一盏刚刚添过油的灯。</p>
+          <p>同桌的朋友说要看看门后有什么。你蹲下来，想找找提灯人留下的脚印。主持人想了想，说，「那就来一次侦查吧。」</p>
+          <p>这就是骰娘该出场的时候了。她能替你掷出点数、查阅人物卡上的技能，或把今晚的冒险记进日志。至于那盏灯究竟是谁留下的，得听主持人往下讲。</p>
+          <div class="sign">「你要先推开门，还是先吹灭灯？」</div>
+          <a class="ink-link" href="#reading">翻到桌边剧场<span aria-hidden="true"> →</span></a>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="guide" class="chapter">
+        <h2 id="start"></h2>
+        <div id="overview"></div>
+        <ol class="steps"></ol>
+      </section>
+      <section id="commands" class="chapter">
+        <h2>指令速查<span lang="en">COMMANDS</span></h2>
+        <p class="tip" id="tip"></p>
+        <div class="tools">
+          <div class="tabs" role="group" aria-label="按用途筛选"></div>
+          <input type="search" aria-label="搜索指令和说明" placeholder="搜索指令和说明" autocomplete="off">
+        </div>
+        <div class="cmd-list"></div>
+        <div class="copy-status" role="status"></div>
+      </section>
+      <section id="reading" class="reading" aria-labelledby="sample-title">
+        <div class="plate">
+          <img width="1344" height="768" src="../art/key.jpg" alt="苔藓包围的旧地图上放着铜钥匙和碧绿骰子">
+          <div><span class="imprint" lang="en">The lost key</span><blockquote>门上没有锁孔。<br>那么，谁把钥匙留在了这里？</blockquote></div>
+        </div>
+        <div class="reading-room">
+          <h2 id="sample-title">三个人，一盏灯，一次侦查<span lang="en">AT THE TABLE</span></h2>
+          <p class="lead">下面是一段虚构的跑团实录。读到掷骰的地方先停一下，想想你会让调查员检查什么。换一个行动，主持人给出的线索也会跟着变。</p>
+          <div class="script">
+          <p><b>主持人</b>雨停了。书房里有一张桌子，桌上摊着地图。左下角湿了一块，窗户却关得好好的。</p>
+          <p><b>调查员</b>我暂时不碰地图。把提灯放低，从侧面看一眼，有没有什么地方比别处凸起？</p>
+          <p><b>主持人</b>好，做一次侦查检定。你人物卡上的侦查是多少？</p>
+          <p><b>调查员</b>六十五。已经提前记在人物卡上了，我发 <code>.ra 侦查</code>。</p>
+        </div>
+        <div class="possibilities">
+          <h3>假如你坐在主持人的位置上</h3>
+          <p>点开两种结果，看看同一条线索可以怎样把故事带往不同方向。这里的演绎仅供带团时参考。</p>
+          <details><summary>检定成功，光掠过纸面</summary><p>斜照过来的光勾出一道细长的影子。你在两层纸之间摸到一把铜钥匙，钥匙柄上刻着一只衔信的鸟。同行的人想起，门口那盏灯上也有同样的花纹。</p></details>
+          <details><summary>检定失败，楼上传来脚步声</summary><p>灯芯爆开一朵小火花，你下意识眨了眨眼。楼上有人挪开了椅子，木板发出很轻的一声响。现在，是留在桌边继续找，还是跟同伴打个手势上楼？</p></details>
+        </div>
+          <aside class="pencil"><h3>写给第一次上桌的你</h3><p>先说调查员想做什么，等主持人决定是否需要掷骰。一次失败也值得演下去。记下一条没弄明白的线索，散团时带上它，下一幕就有了开头。</p></aside>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="feature" class="chapter"><h2>跑团日志<span lang="en">FIELD GUIDE</span></h2></section>
+      <section id="faq" class="chapter"><h2>常见问题<span lang="en">FAQ</span></h2></section>
+      <section id="history" class="chapter journal" aria-labelledby="latest">
+        <h2 id="latest">更新日志<span lang="en">UPDATES</span></h2>
+        <div class="dispatch">
+          <img src="../art/pressroom.jpg" width="1344" height="768" alt="光照在书架和散开的纸页上">
+          <div>
+            <span class="imprint">主持人手札　/　第一期</span>
+            <h3>在下一次掷骰之前</h3>
+            <p>开团前最常听见的三句话，大概是「我上次用的是哪张卡」「这回按多少掷」「今天有人在记吗」。这一页按人物卡、检定和记录分了栏，方便主持人和调查员一起查。</p>
+          </div>
+        </div>
+        <div class="journal-tools">
+          <div class="filters" role="group" aria-label="按内容筛选更新日志"></div>
+          <div class="journal-actions"><span role="status"></span><button type="button" aria-controls="history-list">全部展开</button></div>
+        </div>
+        <div class="notices" id="history-list"></div>
+        <a class="ink-link back-issue" href="../index.html#updates">回总站读海港小报 <span aria-hidden="true">→</span></a>
+      </section>
+    </div>
+    <aside class="further" aria-label="推荐分站">
+      <img src="../art/chat.jpg" alt="">
+      <div class="wrap"><span class="imprint" lang="en">Next stop　/　聊天</span>
+        <p>散团之后，谁还惦记着那把钥匙？</p>
+        <a class="ink-link" href="../chat/index.html">和伊菈聊聊你的猜想<span aria-hidden="true"> →</span></a>
+      </div>
+    </aside>
+  </main>
+  <footer class="wrap"><a href="../index.html#sites">← 回总站</a><a href="#top">回到顶部 ↑</a></footer>
+</body>
+</html>

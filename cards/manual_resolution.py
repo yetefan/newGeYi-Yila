@@ -78,13 +78,17 @@ class Resolution(Modifiers):
             groups = {}
             triggers = timing(c)
             for i, e in enumerate(c.effects):
-                if e["when"] in triggers and not c.silent:
+                if e["when"] in triggers and not c.silent and not c.bonuses.get("沉默"):
                     # 同一次打出按入队时的在场随从比较，前项清场不能切到另一分支。
                     if self.sides[c.owner].home.hp>e.get("thresholdHP",99):
                         continue
                     if "wait" in e:
                         self.ages[c.id,i]+=1
                         if self.ages[c.id,i]!=e["wait"]:
+                            continue
+                    if "interval" in e:
+                        self.ages[c.id,i]+=1
+                        if self.ages[c.id,i]%e["interval"]:
                             continue
                     if "compare" in e:
                         left, right, relation = e["compare"]
@@ -106,7 +110,7 @@ class Resolution(Modifiers):
         for c in self.ordered(self.board() + dead):
             groups = {}
             for i, e in enumerate(c.effects):
-                if c.silent:
+                if c.silent or c.bonuses.get("沉默"):
                     continue
                 for d in self.ordered(dead):
                     if e["when"] in ("死亡时" if c is d else "",

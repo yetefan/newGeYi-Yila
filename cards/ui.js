@@ -2486,7 +2486,7 @@ const wayLabels = [
   [
     "发现",
     "聊天发现",
-    "全服还没人获得时，第一位说出关键词的群友直接获得，不扣抽数。",
+    "任何途径获得都会刷新本服该卡的发现冷却。本服从未通过关键词发现过的卡，在冷却外首次有效命中必得，此后按概率判定。发现不扣抽数，成功后本人随机冷却 6～12 小时，期间不能发现其他卡。每条消息最多发现一张，优先检查较长的匹配词。",
   ],
   [
     "活动",
@@ -2545,6 +2545,7 @@ function acquisition(form, a, change) {
   }
   for (const [key, name, detail] of wayLabels)
     choice(choices, "ways", key, name, detail);
+  field(area, a, "commemorative", "纪念卡（所有副本禁止分解）", "checkbox", change);
   el(poolBox, "strong", "从哪个卡池抽到？");
   const poolList = box(poolBox, "choice-grid");
   choice(poolList, "pools", "", "常驻池", "日常抽卡会从这里抽。");

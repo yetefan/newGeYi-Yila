@@ -12,8 +12,9 @@ import time
 from contextlib import closing
 
 DATABASES = ('geyi.sqlite3', 'cards/cards.db', 'daily_reports/daily_reports.sqlite3',
-             'shrimp.sqlite3', 'life.sqlite3')
-RESOURCE_DIRS = ('resources', 'data', 'emote', 'portraits', 'publications', 'daily_reports/images')
+             'shrimp.sqlite3', 'life.sqlite3', 'comics/studio.sqlite3')
+RESOURCE_DIRS = ('resources', 'data', 'emote', 'portraits', 'publications', 'daily_reports/images',
+                 'comics/books', 'comics/people')
 LOG = logging.getLogger(__name__)
 
 

@@ -113,13 +113,17 @@ class Rooms:
                 if now-room.finished_at >= GRACE:
                     self.close(room)
 
+    def choose_bot(self, catalog):
+        # 仅本机隔离体验的房间子类可替换抽签，客户端不传对手编号。
+        return manual_roster.choose(catalog)
+
     def start(self, room):
         a,b = room.members
         require(a["who"][0] == b["who"][0] and a["who"] != b["who"], "房间不可加入")
         with self.accounts.db() as db:
             catalog = self.accounts.catalog(db, a["who"][0])
             if room.kind == "ai":
-                bot_id, revision, rules_hash, profile, bot_deck = manual_roster.choose(catalog)
+                bot_id, revision, rules_hash, profile, bot_deck = self.choose_bot(catalog)
             decks = []
             for m in room.members:
                 if m.get("bot"):
@@ -176,7 +180,10 @@ class Rooms:
         if op in ("profile", "check", "save", "import"):
             info = self.accounts.edit(who, op, body)
             if op == "profile":
+                info["botCount"] = manual_roster.COUNT
                 info["room"] = room.code if room else ""
+                if room:
+                    info["roomDeck"] = next(m["deck"] for m in room.members if m["who"] == who)
             return info
         if op in ("create", "join"):
             require("room" not in body, "无效房间参数")
@@ -221,7 +228,7 @@ class Rooms:
         require(room and (body.get("room",room.code)==room.code or
                 (op=="watch" and any(m["who"]==who and m.get("previous") and m["previous"]==body.get("room")
                                     for m in room.members))), "房间已关闭")
-        require(op in ("create", "join", "resume", "watch", "rematch", "leave", "battle"), "未知操作")
+        require(op in ("create", "join", "resume", "watch", "rematch", "cancelRematch", "leave", "battle"), "未知操作")
         seat = next(i for i,m in enumerate(room.members) if m["who"] == who)
         member = room.members[seat]
         if member["key"] != key:
@@ -238,8 +245,18 @@ class Rooms:
             require(not room.game or room.game.result, "对局中请先投降")
             self.close(room)
             return {}
-        if op == "rematch":
+        if op in ("rematch", "cancelRematch"):
             require(room.game and room.game.result, "对局尚未结束")
+            require(body.get("matchId",room.match_id)==room.match_id, "对局已更新，请返回大厅")
+        if op == "cancelRematch":
+            room.rematch.discard(seat)
+        if op == "rematch":
+            deck = body.get("deck",member["deck"])
+            revision = body.get("revision",member["revision"])
+            require(isinstance(deck,str) and type(revision) is int, "请先保存卡组")
+            with self.accounts.db() as db:
+                self.accounts.lock_deck(db,who,deck,revision,room.rules)
+            member.update(deck=deck,revision=revision)
             room.rematch.add(seat)
             if room.kind=="ai" or len(room.rematch) == 2:
                 try:

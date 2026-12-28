@@ -287,17 +287,24 @@ def budget_check(cards, b, deck):
 def legal(cards, b, deck, owner=None, arena=False, *, system=False):
     if not system:
         budget_check(cards, b, deck)
-    check(b["minimum"] <= len(deck) <= b["maximum"], "卡组数量不合规")
+    check(len(deck) >= b["minimum"],
+          f"卡组有 {len(deck)} 张，至少 {b['minimum']} 张，还差 {b['minimum']-len(deck)} 张")
+    check(len(deck) <= b["maximum"],
+          f"卡组有 {len(deck)} 张，最多 {b['maximum']} 张，请移除 {len(deck)-b['maximum']} 张")
     check(
         all(c in cards and (owner is None or c in owner) for c in deck), "缺少持有卡牌"
     )
     rows = [cards[c] for c in deck]
-    check(len({a["name"] for a in rows}) == len(rows), "不能携带同名卡")
+    duplicates = [name for name, n in Counter(a["name"] for a in rows).items() if n > 1]
+    check(not duplicates, "群聊卡组不能携带同名卡，请移除重复的" + "、".join(duplicates))
+    characters = sum(a["type"] == "角色" for a in rows)
+    needed = math.ceil(b["characters"] * len(rows) / 100)
     check(
-        sum(a["type"] == "角色" for a in rows) * 100 >= b["characters"] * len(rows),
-        "角色占比不足",
+        characters * 100 >= b["characters"] * len(rows),
+        f"角色占比不足，当前 {characters}/{len(rows)}，至少 {b['characters']}%，按当前张数还差 {needed-characters} 张角色",
     )
-    check(sum(a["type"] == "场地" for a in rows) <= b["fields"], "场地数量超限")
+    fields = sum(a["type"] == "场地" for a in rows)
+    check(fields <= b["fields"], f"场地数量超限，当前 {fields} 张，最多 {b['fields']} 张")
     check(not arena or not any(a.get("noArena") for a in rows), "含竞技禁用卡")
     for a in rows:
         if owner is not None:

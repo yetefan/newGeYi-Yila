@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>统计社 · ILDA</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../portal.css">
+  <link rel="stylesheet" href="../branch.css">
+  <script defer src="../branches.js"></script>
+  <script defer src="../branch.js"></script>
+  <link rel="stylesheet" href="../edition.css">
+</head>
+<body id="top" data-branch="stats">
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="../index.html" aria-label="伊菈总站">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="25" fill="none" stroke="currentColor"/>
+          <path fill="currentColor" d="M37 12a20.8 20.8 0 1 0 15 27A18.7 18.7 0 0 1 37 12"/>
+          <path fill="#fff6e3" d="M39 13Q40 26 52 28Q40 29 39 42Q37 29 26 28Q37 26 39 13M54 5l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+          <ellipse cx="32" cy="34" rx="33" ry="9" transform="rotate(-32 32 34)" fill="none" stroke="currentColor"/>
+        </svg>
+        <span lang="en">ILDA</span>
+      </a>
+      <nav aria-label="直达分站">
+        <a href="../index.html">总站</a>
+        <a href="../chat/index.html">聊天机器人</a>
+        <a href="../dice/index.html">跑团骰娘</a>
+        <a href="../press/index.html">出版社</a>
+        <a href="#top" aria-current="page">统计社</a>
+        <a href="../cards/index.html">卡牌社</a>
+        <a href="../comics/index.html">漫画社</a>
+      </nav>
+      <a class="jump" href="../index.html#sites">回总站 ↑</a>
+    </div>
+  </header>
+  <main>
+    <div class="hero subhero">
+      <img class="horizon" src="../art/stats.jpg" alt="" fetchpriority="high">
+      <div class="wrap welcome">
+        <span class="overline imprint" lang="en">ILDA　/　STATISTICS</span>
+        <h1>统计社</h1>
+        <p id="intro">钟楼每天为热闹的群聊留出一页。谁一口气发了好多图，谁写下了最长的感想？等到傍晚六点，一起翻开日报。</p>
+        <div class="actions"><a class="explore" href="#guide">入门指南　↓</a><a href="#commands" class="quick">查找指令　↗</a></div>
+      </div>
+    </div>
+    <div class="chapter-bar"><div class="wrap bookmarks" role="navigation" aria-label="统计社栏目">
+      <a href="#guide">入门指南</a><a href="#commands">指令速查</a><a href="#reading">钟楼记</a><a href="#feature">换期时间</a><a href="#faq">常见问题</a><a href="#history">更新日志</a>
+    </div></div>
+    <div class="wrap chapters">
+      <noscript>请启用 JavaScript 查看完整分站内容。</noscript>
+      <section class="spread" id="opening" aria-labelledby="salutation">
+        <figure class="print">
+          <div class="mount"><img src="../art/observatory.jpg" width="1216" height="832" alt="伊菈戴着细框眼镜，在星空穹顶下观察精密的天球仪"></div>
+          <figcaption>钟楼观测台　·　屋顶的星星先亮起来</figcaption>
+        </figure>
+        <div class="prose">
+          <span class="imprint" lang="en">Notes from the tower</span>
+          <h2 id="salutation">钟楼里有两只时钟</h2>
+          <p>一只钟挂在街上，大家路过时都能抬头看见。另一只藏在楼顶的观测室里，专门提醒值夜的人，什么时候该把手里的日报翻到下一页。</p>
+          <p>有人把旅行讲成三百字的长信，有人只发了一张图，却让整群人笑了好久。看消息榜和看字数榜，常常会得到两幅截然不同的风景。</p>
+          <p>翻完热闹的前五名，也可以看看自己的七天。上周那条忽然抬头的曲线，究竟是因为新番完结，还是你们终于约成了搁置一个月的团？</p>
+          <div class="sign">「六点到了，看看今天登上头版的是谁？」</div>
+          <a class="ink-link" href="#reading">翻到钟楼记<span aria-hidden="true"> →</span></a>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="guide" class="chapter">
+        <h2 id="start"></h2>
+        <div id="overview"></div>
+        <ol class="steps"></ol>
+      </section>
+      <section id="commands" class="chapter">
+        <h2>指令速查<span lang="en">COMMANDS</span></h2>
+        <p class="tip" id="tip"></p>
+        <div class="tools">
+          <div class="tabs" role="group" aria-label="按用途筛选"></div>
+          <input type="search" aria-label="搜索指令和说明" placeholder="搜索指令和说明" autocomplete="off">
+        </div>
+        <div class="cmd-list"></div>
+        <div class="copy-status" role="status"></div>
+      </section>
+      <section id="reading" class="reading" aria-labelledby="sample-title">
+        <div class="plate">
+          <img width="1344" height="768" src="../art/midnight.jpg" alt="深夜的流星雨落在海湾和亮着窗灯的红屋顶之间">
+          <div><span class="imprint" lang="en">Half past five</span><blockquote>太阳还挂在钟楼上，<br>钟楼悄悄翻过了一页。</blockquote></div>
+        </div>
+        <div class="reading-room">
+          <h2 id="sample-title">刚刚那张照片去了哪里<span lang="en">EVENING EDITION</span></h2>
+          <p class="lead">假设星期一傍晚，朋友在群里发了一张橘猫的照片。大家争先恐后地给它配字。明明是同一场斗图，为什么被分进了两期日报？</p>
+          <ol class="clock-list">
+          <li><b>周一　17:29</b><div><h3>第一张照片赶上了截稿</h3><p>主编把下巴搁在信封上，尾巴压住半张纸。照片发出时，这一期还剩一分钟，将计入周一傍晚六点送达的日报。</p></div></li>
+          <li><b>周一　17:30</b><div><h3>换期的这一分钟属于新一期</h3><p>第二张照片多了行字，「明天一定交稿」。从这一刻起，新消息已经记到下一页，它要到周二傍晚六点那份日报里才会出现。</p></div></li>
+          <li><b>周一　18:00</b><div><h3>日报送达，聊天还在继续</h3><p>这时查「昨日斗图榜」，看到的是上一期的前五名。想看第二张照片所在的这一期，直接发「斗图榜」就好。</p></div></li>
+        </ol>
+          <aside class="pencil"><h3>观测室便笺</h3><p>以上均为北京时间。18:00 是日报的送达时间，17:30 是它的换期时间。独立的虾头榜又有自己的日程，要到中午 12 点才换期。</p></aside>
+        </div>
+      </section>
+      <div class="ornament" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+      <section id="feature" class="chapter"><h2>换期时间<span lang="en">FIELD GUIDE</span></h2></section>
+      <section id="faq" class="chapter"><h2>常见问题<span lang="en">FAQ</span></h2></section>
+      <section id="history" class="chapter journal" aria-labelledby="latest">
+        <h2 id="latest">更新日志<span lang="en">UPDATES</span></h2>
+        <div class="dispatch">
+          <img src="../art/dawn.jpg" width="1344" height="768" alt="夜色里依然亮着灯的海湾">
+          <div>
+            <span class="imprint">钟楼值班簿　/　第二期</span>
+            <h3>傍晚收到的日报，写的是哪一天？</h3>
+            <p>日报在 17:30 截稿，半小时后送达。漫画社在 17:00 就开始画了。想找刚才那张照片，可以先查换期，再按本期、上期或个人趋势去翻。名场面另有一本，记得看清它的时钟。</p>
+          </div>
+        </div>
+        <div class="journal-tools">
+          <div class="filters" role="group" aria-label="按内容筛选更新日志"></div>
+          <div class="journal-actions"><span role="status"></span><button type="button" aria-controls="history-list">全部展开</button></div>
+        </div>
+        <div class="notices" id="history-list"></div>
+        <a class="ink-link back-issue" href="../index.html#updates">回总站读海港小报 <span aria-hidden="true">→</span></a>
+      </section>
+    </div>
+    <aside class="further" aria-label="推荐分站">
+      <img src="../art/cards.jpg" alt="">
+      <div class="wrap"><span class="imprint" lang="en">Next stop　/　卡牌</span>
+        <p>如果你也还没睡，要不要再来一局？</p>
+        <a class="ink-link" href="../cards/index.html">去卡牌社赴一场约<span aria-hidden="true"> →</span></a>
+      </div>
+    </aside>
+  </main>
+  <footer class="wrap"><a href="../index.html#sites">← 回总站</a><a href="#top">回到顶部 ↑</a></footer>
+</body>
+</html>

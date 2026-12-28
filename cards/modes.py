@@ -5,43 +5,54 @@ from datetime import datetime, timedelta
 from .battle import Battle, budget_check, legal, number, playable, snapshot, stars
 from .core import Rule, check, json, uid
 
-MENU = """直接发送指令　例如「我的卡组」
 
-管理卡组
-我的卡组　卡组列表　创建卡组 名称
-切换卡组 名称　重命名卡组 新名称
-删除卡组 名称　设置防守卡组 名称
-复制卡组 新名称
+def battle_menu():
+    """群聊指令和星海对决网页入口分列，私聊入口与机器人实际开关一致。"""
+    import os
 
-编辑与查询
+    if os.getenv("GEYI_GROUP_LOGIN") == "1":
+        from .manual_accounts import GROUP_LOGIN_TTL_SECONDS
+        entry = f"在网页输入自己的 QQ 号，复制登录指令\n{GROUP_LOGIN_TTL_SECONDS // 60} 分钟内将指令发到本群"
+    elif os.getenv("GEYI_MANUAL_LOGIN") == "1":
+        entry = "私聊「伊菈对战登录」获取登录码\n私聊「伊菈对战卡组」查看网页卡组"
+    else:
+        entry = "群聊指令直接发在群里\n本服暂未开放网页对战的私聊登录"
+    return f"""星海对决
+{entry}
+
+好友约战 创建房间　人机练习 开始练习　随机匹配 开始匹配　自定义房间 创建房间
+
+网页组卡
+新建 我的卡组 → 新建
+选牌 在卡牌收藏中点选卡牌
+保存 填写名称 → 保存卡组
+分享 分享与导入 → 复制代码
+导入 粘贴代码 → 导入为草稿
+
+网页对战
+开局 选好卡组 → 对战模式
+邀请 创建房间 → 复制邀请链接
+加入 填房间号 → 加入房间
+观战 填房间号 → 延迟观战
+回放 对战档案 → 战斗记录 → 回放
+
+群聊组卡
+我的卡组　卡组列表
+创建卡组 名称　切换卡组 名称
 卡组添加 001,002　卡组删除 002
 替换卡牌 001 003
-导入卡组 新名称 001,002,…
-卡牌效果 001　牌效 001,002　卡牌属性 001
-牌效一览 [A]
+设置防守卡组 名称
 
-构筑规则
-{构筑}
-转出最后一张同名卡后自动移出卡组
-
-切磋与竞技
-挑战 @群友
+群聊对战
+挑战 @群友　竞技场匹配
 接受挑战 申请号　拒绝挑战 申请号
-竞技场　竞技场匹配　竞技排行
-
-关卡与战绩
 关卡列表　挑战关卡 名称
-无尽之塔　爬塔
-对战成就　战斗统计　战斗记录
-战斗详情 编号 [页]　战斗详情 编号 场面
+爬塔　竞技排行　战斗统计
+战斗记录　战斗详情 编号
 
-自动战斗
-首回合抽 {首抽} 张，之后每回合抽 {续抽} 张
-自动出牌，优先攻击最早登场的敌方随从
-敌方无随从时攻击玩家
-最多 20 回合，结束时比较剩余生命
+网页与群聊各自保存卡组　·　抽卡与交易请在群里发「卡牌菜单」"""
 
-方括号内可省略　·　抽卡收藏请发「卡牌菜单」"""
+
 COMMANDS = {
     "战斗菜单",
     "创建卡组",
@@ -701,6 +712,8 @@ def execute(g, u, parts):
     sw = b["switches"]
     check(sw["对战"], "对战维护中")
     cmd, *args = parts
+    if cmd == "战斗菜单":
+        return reply(battle_menu(), title="战斗菜单")
     arg = " ".join(args)
     p = g.player(u)
     st = stats(g, u)
@@ -744,23 +757,18 @@ def execute(g, u, parts):
         except Rule as e:
             return str(e)
 
-    if cmd == "战斗菜单":
-        return reply(
-            MENU.replace(
-                "{构筑}",
-                f"{b['minimum']}～{b['maximum']} 张，角色至少 {b['characters']}%，场地最多 {b['fields']} 张\n须持有，不能同名。全类型星级相加\n"
-                + (
-                    f"上限 {cap} 点，超限可逐步减星。"
-                    if enabled
-                    else "当前不限制总星级。"
-                )
-                + "战斗生成不计入。",
-            )
-            .replace("{首抽}", str(b["opening"]))
-            .replace("{续抽}", str(b["draw"]))
-            .replace("20 回合", str(b["rounds"]) + " 回合"),
-            title="战斗菜单",
-        )
+    def check_name(name, adding=True):
+        check(name, "请输入卡组名称")
+        check(len(name) <= 24, "卡组名称最多 24 字")
+        check(name not in teams, f"已有同名卡组「{name}」，请换一个名称")
+        check(not adding or len(teams) < b["decks"], f"卡组已满，最多保存 {b['decks']} 套")
+
+    def deck_card(token):
+        try:
+            return resolve(token)
+        except Rule as exc:
+            raise Rule(f"「{token[:30]}」无法选用。{exc}") from None
+
     if cmd == "牌效一览" or (
         cmd == "卡牌效果"
         and ("," in arg or "，" in arg)
@@ -795,10 +803,7 @@ def execute(g, u, parts):
             "战斗信息",
         )
     if cmd == "创建卡组":
-        check(
-            0 < len(arg) <= 24 and arg not in teams and len(teams) < b["decks"],
-            "名称为空、重复或超限",
-        )
+        check_name(arg)
         teams[arg] = []
         p["current"] = arg
         return reply("已创建并切换到 " + arg)
@@ -831,14 +836,11 @@ def execute(g, u, parts):
 
         check(args, "请输入新名称")
         name = arg if cmd == "复制卡组" else args[0]
-        check(
-            len(name) <= 24 and name not in teams and len(teams) < b["decks"],
-            "名称重复或超限",
-        )
+        check_name(name)
         proposed = (
             list(my)
             if cmd == "复制卡组"
-            else [resolve(t) for t in re.split(r"[,，\s]+", " ".join(args[1:])) if t]
+            else [deck_card(t) for t in re.split(r"[,，\s]+", " ".join(args[1:])) if t]
         )
         legal(cards, b, proposed, owned)
         teams[name] = proposed
@@ -847,7 +849,7 @@ def execute(g, u, parts):
     if cmd in ["重命名卡组", "加入卡组", "替换卡牌", "移出卡组", "我的卡组"]:
         check(active in teams, "请先创建卡组")
         if cmd == "重命名卡组":
-            check(0 < len(arg) <= 24 and arg not in teams)
+            check_name(arg, adding=False)
             teams[arg] = teams.pop(active)
             p["current"] = arg
             if p["defense"] == active:
@@ -863,26 +865,25 @@ def execute(g, u, parts):
             check(names, "请填写卡牌编号")
             if cmd == "替换卡牌":
                 check(len(names) == 2, "请输入旧编号和新编号")
-                old = resolve(names.pop(0))
-                check(old in my, "旧卡未加入")
+                old = deck_card(names.pop(0))
+                check(old in my, f"当前卡组没有「{cards[old]['name']}」，请核对旧编号")
                 my.remove(old)
             for name in names:
-                c = resolve(name)
+                c = deck_card(name)
+                label = f"「{cards[c]['name']}」"
                 if cmd in ("加入卡组", "替换卡牌"):
-                    check(playable(cards[c]), "卡牌未发布或禁止战斗")
-                    check(
-                        len(my) < b["maximum"]
-                        and not any(cards[x]["name"] == cards[c]["name"] for x in my),
-                        "同名或超限",
-                    )
+                    check(playable(cards[c]), label+"未发布、已停用或禁止战斗")
+                    check(len(my) < b["maximum"], f"无法添加{label}，卡组最多 {b['maximum']} 张")
+                    check(not any(cards[x]["name"] == cards[c]["name"] for x in my),
+                          f"{label}已在卡组中，群聊卡组同名只能带 1 张")
                     if cards[c]["type"] == "场地":
                         check(
                             sum(cards[x]["type"] == "场地" for x in my) < b["fields"],
-                            "场地超限",
+                            f"无法添加{label}，场地最多 {b['fields']} 张，请先移除原场地",
                         )
                     my.append(c)
                 else:
-                    check(c in my, "该卡未加入")
+                    check(c in my, f"当前卡组没有{label}，无需移除")
                     my.remove(c)
             before, after = stars(cards, original), stars(cards, my)
             if enabled and after > cap and after >= before:

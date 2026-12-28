@@ -42,7 +42,8 @@ class Modifiers:
                 self.mods.remove(old)
                 n = (n or 1) + old.value
             n = min(STATUS[name]["cap"], n or 1)
-        m = Modifier(source, target, effect, n, source.owner, remaining)
+        owner = target.owner if effect.get("status")=="眩晕" else source.owner
+        m = Modifier(source, target, effect, n, owner, remaining)
         self.mods.append(m)
         if effect["op"] == "护盾":
             target.shield += n
@@ -63,6 +64,7 @@ class Modifiers:
         board = self.board()
         self.remove_modifiers(lambda m:
             (m.target is not None and m.target not in board)
+            or (m.effect.get("duration")=="指定次数" and m.remaining == 0)
             or (m.effect.get("duration") == "来源存活" and
                 (m.source not in board or m.source.silent))
             or (m.effect["op"] == "持续光环" and m.source.type in (*UNITS, "场地")
@@ -71,9 +73,11 @@ class Modifiers:
         totals = {c: Counter() for c in board}
         auras = [(m.source, m.effect, m.value) for m in self.mods if m.target is None]
         frozen=False
+        stunned = {m.target for m in self.mods if m.effect.get("status")=="眩晕"}
         for c in board:
             c.statuses = {}
-            if not c.silent:
+            c.damage_blocks = []
+            if not c.silent and c not in stunned:
                 for e in c.effects:
                     if e["when"]!="常驻":
                         continue
@@ -92,7 +96,10 @@ class Modifiers:
             if m.target is None:
                 continue
             ops = totals[m.target]
-            if m.effect["op"] == "施加状态":
+            if m.effect.get("duration")=="指定次数":
+                m.target.damage_blocks.append(m)
+                ops["免疫伤害次数"] += m.remaining
+            elif m.effect["op"] == "施加状态":
                 name = m.effect["status"]
                 m.target.statuses[name] = m.value
                 for op, value in STATUS[name]["mods"].items():
@@ -128,7 +135,7 @@ class Modifiers:
             if attacker is None:
                 if m.owner != seat:
                     continue
-                if m.remaining is not None:
+                if m.remaining is not None and m.effect.get("duration")!="指定次数":
                     m.remaining -= 1
             elif m.target is not attacker:
                 continue
@@ -151,7 +158,7 @@ class Modifiers:
 
     def permissions(self, c):
         b = c.bonuses
-        if c.fresh and not b.get("登场行动"):
+        if c.statuses.get("眩晕") or c.fresh and not b.get("登场行动"):
             return False, False
         moved = c.moved or c.used == "移动"
         attacks = max(c.attacks, int(c.used == "攻击"))
