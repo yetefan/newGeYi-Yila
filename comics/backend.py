@@ -97,7 +97,10 @@ class Backend:
         seed = seed or random.SystemRandom().randint(1, 4294967294)
         size = shape(ratio, cfg["pixels"])
         start = time.monotonic()
-        if "Y" in frame.get("characters", ()) and len(people) > 1:
+        local = repair and repair[1] is not None
+        if local:
+            people = []
+        if len(people) > 1:
             positions = {
                 2: ("left", "right"),
                 3: ("left", "center", "right"),
@@ -109,5 +112,11 @@ class Backend:
         # Archived N plans can supply the wording, never the drawing route.
         scene = (frame.get("c") or frame["n"]).strip().removeprefix(PREFIX).strip()
         prompt = ", ".join(part for part in (scene, tags) if part)
-        digest = Comfy(cfg).render(dest, seed, prompt, frame["negative"], size, people, repair)
+        negative = frame["negative"]
+        if len(people) > 1:
+            prompt = "one continuous scene, shared background, " + prompt
+            negative += ", split screen, diptych, collage, character sheet, dividing line, separate panels"
+        digest = Comfy(cfg).render(
+            dest, seed, prompt, negative, size, people, repair, poses=frame.get("poses", ())
+        )
         return seed, "C", digest, round(time.monotonic() - start, 2)

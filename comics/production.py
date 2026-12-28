@@ -24,6 +24,13 @@ def eta(count):
     return f"{minutes} 分钟" + (f" {seconds} 秒" if seconds else "")
 
 
+class ReviewExhausted(ValueError):
+    def __init__(self, pid, limit):
+        super().__init__("review exhausted")
+        subject = f"第 {pid} 格" if pid.isdigit() else "封面" if pid == "cover" else "人物参考图"
+        self.notice = f"{subject}审稿未通过，已用完 {limit} 次修订机会。已通过的分镜保留，可由管理员继续返工。"
+
+
 class Production:
     def __init__(self, runtime, root):
         self.r = runtime
@@ -91,7 +98,7 @@ class Production:
             if j["kind"] != "每日":
                 self.tell(
                     j,
-                    f"漫画 #{i:03d} 创作失败，"
+                    (exc.notice if isinstance(exc, ReviewExhausted) else "漫画制作失败。")
                     + ("本次投稿次数已返还。" if j["charged"] else "未扣除次数。"),
                 )
             else:
@@ -251,8 +258,9 @@ class Production:
     def paint(self, j, cfg, plan, f, last):
         i, pid = j["id"], f["id"]
         version = last["version"] + 1 if last and last["checksum"] else last.get("version", 0)
-        if version > cfg["refine"]:
-            raise ValueError("review exhausted")
+        limit = cfg.get("rework", {}).get(pid, cfg["refine"])
+        if version > limit:
+            raise ReviewExhausted(pid, limit)
         dest = self.path(i, pid, version)
         seed = random.randint(1, 4294967294)
         people = [(plan["cast"][k]["prompt"], self.db.home.parent / plan["refs"][k]) for k in f["characters"]]
@@ -264,7 +272,14 @@ class Production:
         else:
             if last:
                 hint = json.loads(last["review"])
-                prompt = (f.get("c") or f["n"]) + ", " + hint["hint"]
+                scene = f.get("c") or f["n"]
+                target = hint["hint"].strip()
+                if hint["result"] == "local" and target:
+                    prompt = target
+                elif hint["result"] == "redraw" and len(target.split()) >= 12:
+                    prompt = target  # A complete replacement shot supersedes the failed layout.
+                else:
+                    prompt = ", ".join(part for part in (scene, target) if part)
                 if f["characters"] == ["Y"]:
                     prompt = match_solo_traits(prompt, plan["cast"]["Y"]["prompt"])
                 f = f | {"c": prompt}
@@ -273,7 +288,8 @@ class Production:
                         raise ValueError("missing repair region")
                     repair = (self.path(i, pid, last["version"]), hint["region"])
                 elif (
-                    pid.isdigit()
+                    len(f["characters"]) < 2
+                    and pid.isdigit()
                     and int(pid) > 1
                     and re.search(
                         "连续性|同一[座间栋]|same (?:building|scene)|architectural continuity",

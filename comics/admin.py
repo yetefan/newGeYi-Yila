@@ -133,6 +133,8 @@ def handle(studio, p, write):
                 raise ValueError()
             prev = db.one("SELECT ref FROM profiles WHERE user=? AND version=?", uid, ident)
             db.profile(uid, profile(p["detail"]), prev.get("ref", "") if p.get("reuse") else "")
+        elif op == "retry_frame":
+            db.retry_panel(ident, str(p.get("pid", "")))
         elif op == "redraw":
             j = db.get(ident)
             pid = str(p.get("pid", ""))
@@ -181,10 +183,16 @@ def handle(studio, p, write):
     offset = max(0, min(100000, int(p.get("offset", 0))))
     jobs = db.rows(
         """SELECT id,title,status,kind,author,created,mode,pages,total,done,episode,priority,started,
-           error,parent FROM jobs WHERE status NOT IN ('deleted','cancelled') ORDER BY id DESC LIMIT 20 OFFSET ?""",
+           error,parent,attempt,
+           (SELECT number FROM issues WHERE job=jobs.id) AS number,
+           (SELECT number FROM issues WHERE job=jobs.parent) AS parent_number
+           FROM jobs WHERE status NOT IN ('deleted','cancelled') ORDER BY id DESC LIMIT 20 OFFSET ?""",
         offset,
     )
     people = db.rows("SELECT * FROM profiles ORDER BY created DESC LIMIT 20 OFFSET ?", offset)
+    for job in jobs:
+        if job["status"] == "failed":
+            job["retry_pid"] = db.retryable(job["id"])
     queue = db.rows("""SELECT id,title,status,kind,done,total,priority,started FROM jobs
           WHERE status IN ('queued','planning','drawing','paused','ready','sending','uncertain','rejected')
           ORDER BY priority DESC,id LIMIT 80""")

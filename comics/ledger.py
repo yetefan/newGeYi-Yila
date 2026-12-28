@@ -56,6 +56,12 @@ class Ledger:
             CREATE TABLE IF NOT EXISTS reactions(scope TEXT,mid TEXT,stamp REAL,PRIMARY KEY(scope,mid));
             CREATE TABLE IF NOT EXISTS faults(stamp REAL,job INTEGER,category TEXT);
             """)
+            # executescript ends the previous transaction. Bootstrap historic numbers once.
+            c.execute("BEGIN IMMEDIATE")
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issues'").fetchone():
+                c.execute("CREATE TABLE issues(number INTEGER PRIMARY KEY, job INTEGER NOT NULL UNIQUE)")
+                c.execute("""INSERT INTO issues(number,job) SELECT id,id FROM jobs
+                             WHERE status='published' OR error='reprint' OR (status='deleted' AND sent>0)""")
 
     @contextmanager
     def tx(self):
@@ -87,6 +93,66 @@ class Ledger:
 
     def get(self, i):
         return self.one("SELECT * FROM jobs WHERE id=?", i)
+
+    def published(self, number, scope):
+        return self.one(
+            """SELECT j.*, e.number FROM issues e JOIN jobs j ON j.id=e.job
+               WHERE e.number=? AND j.scope=? AND j.status='published'""", number, scope
+        )
+
+    def publish(self, job):
+        """Allocate once on confirmed delivery, in the same transaction as the status."""
+        with self.tx() as c:
+            row = c.execute("SELECT status,sent,pages FROM jobs WHERE id=?", (job,)).fetchone()
+            if not row or row["sent"] != row["pages"] + 1 or row["status"] not in ("sending", "published"):
+                raise Refused("尚未确认整本送达。")
+            c.execute("INSERT OR IGNORE INTO issues(job) VALUES(?)", (job,))
+            c.execute("UPDATE jobs SET status='published',error='' WHERE id=?", (job,))
+            return c.execute("SELECT number FROM issues WHERE job=?", (job,)).fetchone()[0]
+
+    @staticmethod
+    def exhausted(c, job):
+        # Older failed jobs only stored ValueError. Require evidence in the final review.
+        if (job["status"] != "failed" or job["sent"] or job["charged"] or job["kind"] == "每日"
+                or job["error"] not in ("ValueError", "ReviewExhausted")):
+            return ""
+        cfg = json.loads(job["options"])
+        for row in c.execute("""SELECT f.* FROM frames f JOIN (
+                SELECT pid, max(version) AS v, min(rowid) AS first_seen FROM frames
+                WHERE job=? GROUP BY pid
+            ) r ON r.pid=f.pid AND r.v=f.version WHERE f.job=? ORDER BY r.first_seen""",
+            (job["id"], job["id"])):
+            if not row["checksum"] or not row["review"]:
+                return ""
+            result = json.loads(row["review"])["result"]
+            if result == "pass":
+                continue
+            pid = row["pid"]
+            limit = cfg.get("rework", {}).get(pid, cfg["refine"])
+            return pid if row["version"] >= limit and result in ("local", "redraw", "unclear") else ""
+        return ""
+
+    def retryable(self, job):
+        with closing(sqlite3.connect(self.path, timeout=12)) as c:
+            c.row_factory = sqlite3.Row
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone()
+            return self.exhausted(c, row) if row else ""
+
+    def retry_panel(self, i, pid):
+        """An administrator can grant exactly one new revision of a failed frame."""
+        with self.tx() as c:
+            j = c.execute("SELECT * FROM jobs WHERE id=?", (i,)).fetchone()
+            if not pid or not j or self.exhausted(c, j) != pid or c.execute(
+                "SELECT 1 FROM receipts WHERE job=? UNION SELECT 1 FROM issues WHERE job=?", (i, i)
+            ).fetchone():
+                raise Refused("仅可继续尚未投递且审稿未通过的任务。")
+            cfg = json.loads(j["options"])
+            revision = c.execute("SELECT max(version) FROM frames WHERE job=? AND pid=?", (i, pid)).fetchone()[0]
+            cfg.setdefault("rework", {})[pid] = revision + 1
+            c.execute(
+                """UPDATE jobs SET status='queued',options=?,attempt=attempt+1,error='' WHERE id=?""",
+                (dump(cfg), i),
+            )
 
     def update(self, i, **fields):
         with self.tx() as c:

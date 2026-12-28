@@ -320,6 +320,7 @@ def test_unconfirmed_forward_never_resends_or_pings(studio, result):
     studio.deliver(at(18, 1))
     assert studio.llbot.call_count == 1
     assert studio.db.get(i)["status"] == "uncertain" and not studio.db.get(i)["sent"]
+    assert not studio.db.rows("SELECT * FROM issues")
 
 
 def test_retry_retains_pages(studio):
@@ -366,7 +367,7 @@ def test_draw_only_c_even_for_old_jobs(studio, tmp_path, legacy):
     ):
         args = (1, DEFAULT | legacy, tmp_path / "panel.png", frame, 1, [("blue eyes", None)])
         assert studio.backend.draw(*args, repair=repair, seed=45)[:3] == (45, "C", "digest")
-        assert local.call_args.args[2] == "local, blue eyes"
+        assert local.call_args.args[2] == "local"
         assert local.call_args.args[-1] == repair
         frame.pop("c")
         with pytest.raises(TimeoutError):
@@ -480,6 +481,145 @@ def test_comfy_highres_repair_preserves_outside_box(tmp_path):
         save_image(raw.getvalue(), dest, (src, region))
 
 
+def test_only_delivered_books_get_numbers(studio, tmp_path):
+    db = studio.db
+    for i in range(4):
+        job = db.submit(f"failed-{i}", "g", "u", "author", {})[0]
+        db.update(job, status="failed", charged=0)
+    issue = ready_book(studio)
+    assert issue == 5 and not db.rows("SELECT * FROM issues")
+    with pytest.raises(Refused):
+        db.publish(issue)
+    studio.llbot = Mock(side_effect=[{"message_id": n} for n in range(61, 70)])
+    studio.deliver(at(18))
+    assert "#001" in studio.llbot.call_args.args[1]["message"][1]["data"]["text"]
+    assert db.publish(issue) == 1
+    assert db.remaining("u") == 5
+    scope = message("").session.as_text()
+    assert db.published(1, scope)["id"] == issue
+    assert not db.published(5, scope) and not db.published(1, "other")
+    studio.card = Mock()
+    studio.handle(message("漫画社作品"), "漫画社作品", "")
+    assert "#001" in studio.card.call_args.args[1] and "#005" not in studio.card.call_args.args[1]
+    studio.handle(message("漫画社作品 001"), "漫画社作品", "001")
+    assert "/5/pages/" in studio.llbot.call_args.args[1]["messages"][0]["data"]["content"][0]["data"]["file"]
+    with pytest.raises(Refused):
+        studio.handle(message("", group="30002"), "漫画社作品", "001")
+    studio.say = Mock()
+    for k, kind in enumerate(("续作", "重制")):
+        studio.handle(message("", mid=str(80 + k)), kind, "001 雨过天晴")
+        assert db.get(6 + k)["parent"] == issue
+        assert "#" not in studio.say.call_args.args[1]
+    studio.handle(message(""), "取消漫画", "T006")
+    assert db.get(6)["status"] == "cancelled"
+    db.command(issue, "resend")
+    studio.deliver(at(18, 1))
+    assert db.rows("SELECT * FROM issues") == [dict(job=5, number=1)]
+    db.command(issue, "delete")
+    db = Studio(studio.r, tmp_path).db
+    assert not db.published(1, scope)
+    assert not db.rows("SELECT * FROM issues WHERE job < 5")
+    k = db.submit("other", scope, "u", "a", {})[0]
+    db.update(k, status="sending", sent=2, pages=1)
+    assert db.publish(k) == 2
+
+
+def test_legacy_number_bootstrap_and_unknown_delivery(studio, tmp_path):
+    db = studio.db
+    with db.tx() as c:
+        c.execute("DROP TABLE issues")
+    for n, state in enumerate(("failed", "cancelled", "published", "rejected", "uncertain")):
+        i = db.submit(str(n), "s", "u", "a", {})[0]
+        db.update(i, status=state)
+    db = Studio(studio.r, tmp_path).db
+    assert db.rows("SELECT * FROM issues") == [dict(job=3, number=3)]
+    db.update(4, status="sending", sent=2, pages=1)
+    assert db.publish(4) == 4
+
+
+def test_publish_is_serial_and_idempotent(studio):
+    db = studio.db
+    for n in range(3):
+        i = db.submit(str(n), "s", "u", "a", {})[0]
+        db.update(i, status="sending", sent=2, pages=1)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        numbers = list(pool.map(db.publish, [1, 2, 1, 3]))
+    assert numbers[0] == numbers[2] and set(numbers) == {1, 2, 3}
+
+
+def test_only_failed_frame_can_be_resumed_by_panel(studio, tmp_path):
+    import hashlib
+
+    db = studio.db
+    i = db.submit("partial", message("").session.as_text(), "10001", "a", {})[0]
+    f = dict(n="sky", negative="text", ratio=1, characters=[], dialogue=[])
+    plan = dict(pages=[dict(panels=[dict(f, id="1"), dict(f, id="2")])],
+                cover=dict(f, id="cover"), refs={}, cast={})
+    db.update(i, plan=dump(plan), total=2, pages=1)
+    studio.tell = Mock()
+    draws = []
+
+    def draw(_job, cfg, dest, frame, *args):
+        draws.append(frame["id"])
+        Image.new("RGB", (192, 192), "green").save(dest)
+        return 2, "C", hashlib.sha256(dest.read_bytes()).hexdigest(), 1
+
+    def check(j, cfg, frames, images, context):
+        return {f["id"]: dict(result="redraw" if f["id"] == "2" and not j["attempt"] else "pass",
+                              hint="a cloud", reason="sky") for f in frames}
+
+    studio.backend.draw = draw
+    studio.director.check = check
+    for _ in range(12):
+        studio.work()
+        if db.get(i)["status"] == "failed":
+            break
+    assert draws == ["1", "2", "2"] and db.get(i)["status"] == "failed"
+    assert db.remaining("10001") == 5 and db.retryable(i) == "2"
+    assert "第 2 格" in studio.tell.call_args.args[1]
+    assert not db.rows("SELECT * FROM issues")
+    panel = handle(studio, {}, False)
+    assert panel["jobs"][0]["retry_pid"] == "2"
+    request = dict(op="retry_frame", revision=panel["revision"], id=i, pid="2")
+    with pytest.raises(Refused):
+        handle(studio, request | {"pid": "1"}, True)
+    handle(studio, request, True)
+    with pytest.raises(Refused):
+        handle(studio, request, True)
+    with patch("newGeYi.comics.production.render") as render:
+        for _ in range(10):
+            studio.work()
+        render.assert_called_once()
+    assert draws == ["1", "2", "2", "2", "cover"]
+    assert db.get(i)["status"] == "ready" and db.remaining("10001") == 5
+    assert not db.rows("SELECT * FROM issues")
+
+
+def test_multi_actor_pose_never_stitches_portraits():
+    from newGeYi.comics.director import poses
+    from newGeYi.comics.drawing import graph, pose_map, POSE_MODEL
+    import io
+
+    bodies = [["right", "reach", "waist"], ["left", "take", "waist"]]
+    assert poses(bodies, 2) == bodies
+    assert not poses(bodies, 3) and not poses([["invalid", "down", "full"]], 1)
+    data = pose_map((832, 704), bodies)
+    with Image.open(io.BytesIO(data)) as img:
+        assert img.size == (832, 704) and img.getbbox()
+    people = [("one", "portrait1.png"), ("two", "portrait2.png")]
+    for guide in (None, "skeleton.png"):
+        nodes = graph(DEFAULT, 1, "one room", "split", (832, 704), people, guide=guide)
+        types = [n["class_type"] for n in nodes.values()]
+        assert types.count("ConditioningSetMask") == 2
+        assert "ImageCompositeMasked" not in types and "VAEEncode" not in types
+        assert "portrait" not in dump(nodes)
+        assert ("AnimaLLLiteApply" in types) == bool(guide)
+        assert (POSE_MODEL in dump(nodes)) == bool(guide)
+    local = graph(DEFAULT, 1, "hand", "extra fingers", (832, 704), people,
+                  repair=("original.png", [0.2, 0.1, 0.5, 0.4]), guide="pose.png")
+    assert "SetLatentNoiseMask" in dump(local) and "AnimaLLLiteApply" not in dump(local)
+
+
 def test_admin(studio):
     data = handle(studio, {}, False)
     patch = dict(op="save", revision=data["revision"], patch={"threshold": 60, "p2": "新提示"})
@@ -576,7 +716,7 @@ def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_pa
             for f in data["review"]
         ]))
 
-    def local(dest, seed, prompt, negative, dimensions, people, repair):
+    def local(dest, seed, prompt, negative, dimensions, people, repair, poses=()):
         if dest.name == "frame-3-1.png":
             assert repair == (dest.with_name("frame-3-0.png"), [0.1, 0.2, 0.6, 0.7])
         else:
@@ -611,8 +751,11 @@ def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_pa
         assert "center character: " + identity in group_prompt
         assert "right character: brown hair, gold eyes" in group_prompt
         single = draws[f"frame-3-{version}.png"]
-        assert identity in single and "blue hair" not in single and "green eyes" not in single
-        assert "blue sky" in single
+        assert "blue hair" not in single and "green eyes" not in single
+        if version == 0:
+            assert identity in single and "blue sky" in single
+        else:
+            assert single == "fix hands"
     assert identity in draws["frame-cover-0.png"]
     assert "fix hands" in draws["frame-3-1.png"]
     assert not db.profile("Y")
@@ -725,7 +868,7 @@ def test_integrated_daily_fallback_late_and_ready(studio, tmp_path):
     daily.tick(at(18))
     assert adapter.send.call_count == 3
     assert sum("-comic.png" in x.args[2] for x in adapter.send.call_args_list) == 1
-    studio.send_book = Mock()
+    studio.send_book = Mock(side_effect=lambda job, record: studio.db.update(job["id"], sent=job["pages"] + 1))
     studio.deliver(at(18))
     assert studio.send_book.call_count == 1
     studio.db.update(jobs[1]["id"], status="ready")

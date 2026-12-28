@@ -80,7 +80,7 @@ def queue_text(rows):
     for n, item in enumerate(rows, 1):
         left = eta(max(0, item["total"] - item["done"])) if item["total"] else "分镜待定"
         result.append(
-            f"{n:02d}   #{item['id']:03d}  {item['title'] or '尚未定稿'} · {STATUS[item['status']]}"
+            f"{n:02d}   任务 T{item['id']:03d}  {item['title'] or '尚未定稿'} · {STATUS[item['status']]}"
         )
         result.append(f"完成 {item['done']}/{item['total'] or '—'} 格    ·    预计剩余 {left}")
     return "\n".join(result) if rows else "【漫画社队列】\n暂无排队中的作品。"
@@ -89,7 +89,7 @@ def queue_text(rows):
 def catalog(rows, mine, page):
     out = [f"【{'我的漫画' if mine else '漫画社作品'}】", f"第 {page} 页    ·    发「漫画社作品 编号」阅读"]
     for item in rows:
-        out.append(f"#{item['id']:03d}   {item['title']}    ·    第 {item['episode']} 话")
+        out.append(f"#{item['number']:03d}   {item['title']}    ·    第 {item['episode']} 话")
         out.append(f"{item['mode']}    /    {item['pages']} 页    /    {item['author']}")
     return "\n".join(out + ([] if rows else ["本页暂无作品。"]))
 
@@ -246,7 +246,7 @@ class Studio(Production, MediaSender):
             return self.card(msg, body)
         if cmd in ("漫画社作品", "我的漫画"):
             if cmd == "漫画社作品" and re.fullmatch(r"#?[0-9]{1,12}", arg):
-                item = self.db.get(int(arg.lstrip("#")))
+                item = self.db.published(int(arg.lstrip("#")), scope)
                 if item.get("scope") != scope or item["status"] != "published":
                     raise Refused("没有找到本群的这部作品。")
                 try:
@@ -259,8 +259,9 @@ class Studio(Production, MediaSender):
             page = int(match[1])
             mine = cmd == "我的漫画"
             rows = self.db.rows(
-                """SELECT * FROM jobs WHERE scope=? AND status='published' AND (?=0 OR user=?)
-                   ORDER BY id DESC LIMIT 10 OFFSET ?""",
+                """SELECT j.*, e.number FROM jobs j JOIN issues e ON e.job=j.id
+                   WHERE j.scope=? AND j.status='published' AND (?=0 OR j.user=?)
+                   ORDER BY e.number DESC LIMIT 10 OFFSET ?""",
                 scope,
                 int(mine),
                 user,
@@ -268,12 +269,12 @@ class Studio(Production, MediaSender):
             )
             return self.card(msg, catalog(rows, mine, page))
         if cmd == "取消漫画":
-            if not re.fullmatch(r"#?\d{1,12}", arg):
+            if not re.fullmatch(r"[Tt#]?\d{1,12}", arg):
                 raise Refused("请发「取消漫画 任务编号」。")
-            i = int(arg.lstrip("#"))
+            i = int(arg.lstrip("Tt#"))
             self.db.command(i, "cancel", user, scope)
             self.cleanup(i)
-            return self.say(msg, f"已取消 #{i:03d}，本期剩余 {left()}。")
+            return self.say(msg, f"已取消任务 T{i:03d}，本期剩余 {left()}。")
         if cmd == "我的漫画形象":
             p = self.db.profile(user)
             if not p:
@@ -299,7 +300,9 @@ class Studio(Production, MediaSender):
                 parent = quoted["job"]
                 mid = ""
             elif number:
-                parent = int(number[1])
+                parent = self.db.published(int(number[1]), scope).get("id")
+                if not parent:
+                    raise Refused("未找到本群已发布的原作。")
                 arg = arg[number.end() :]
             if not parent:
                 raise Refused("请引用本群漫画，或提供原作编号。")
@@ -359,7 +362,7 @@ class Studio(Production, MediaSender):
         )
         self.say(
             msg,
-            f"已受理漫画 #{i:03d} · 前方 {len(ahead)} 部 · 预计排队 {wait} · 本期剩余 {left()}。定稿后告知制作时间。",
+            f"投稿已受理 · 前方 {len(ahead)} 部 · 预计排队 {wait} · 本期剩余 {left()}。定稿后告知制作时间。",
         )
 
     def edit(self, user, scope, arg, images):
@@ -421,7 +424,7 @@ class Studio(Production, MediaSender):
         d.text((324, h + 115), item["title"], font=fit(item["title"], w - 390, 54, 22, True), fill=t.CREAM)
         d.text(
             (324, h + 223),
-            f"NO. {item['id']:03d}     ·     正文 {item['pages']} 页     ·     随报附送",
+            f"正文 {item['pages']} 页     ·     随报附送",
             font=t.font(24),
             fill=t.SILVER,
         )
@@ -505,7 +508,7 @@ class Studio(Production, MediaSender):
                     continue
             try:
                 self.send_book(j, record=True)
-                self.db.update(j["id"], status="published", error="")
+                j["number"] = self.db.publish(j["id"])
             except UploadRejected:
                 n = j["retries"] + 1
                 if n < 3:
@@ -517,7 +520,7 @@ class Studio(Production, MediaSender):
                     if j["kind"] != "每日":
                         self.tell(
                             j,
-                            f"漫画 #{j['id']:03d} 未能送达，成品已保留。"
+                            f"漫画未能送达，成品已保留。"
                             + ("本次投稿次数已返还。" if j["charged"] else "未扣除次数。"),
                         )
                 self.db.fault(j["id"], "adapter rejected")
@@ -537,7 +540,7 @@ class Studio(Production, MediaSender):
         # A mention inside a forwarded node is only part of the chat history.
         message = [
             {"type": "at", "data": {"qq": j["user"]}},
-            {"type": "text", "data": {"text": f" 你的漫画 #{j['id']:03d} 已出刊，点开上面的消息就能看啦。"}},
+            {"type": "text", "data": {"text": f" 你的漫画 #{j['number']:03d} 已出刊，点开上面的消息就能看啦。"}},
         ]
         try:
             data = self.llbot("send_group_msg", {"group_id": int(target), "message": message}, 15)

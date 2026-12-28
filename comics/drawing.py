@@ -1,6 +1,7 @@
 """Per-panel API graphs. A preview is downloaded from the exact prompt's history."""
 
 import base64
+import colorsys
 import hashlib
 import io
 import math
@@ -10,7 +11,7 @@ import time
 import uuid
 import zipfile
 
-from PIL import Image
+from PIL import Image, ImageDraw
 import requests
 
 PREFIX = "1.0::artist:ciloranko::, 0.8::artist:sho (sho lwlw)::, 0.7::artist:baku-p::, -1::artist collaboration::, masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres,"
@@ -46,6 +47,57 @@ def shape(ratio, pixels):
     return tuple(max(384, round(pixels * v / 64) * 64) for v in (math.sqrt(ratio), 1 / math.sqrt(ratio)))
 
 
+POSE_MODEL = "anima-lllite-pose-1.safetensors"
+
+
+def pose_map(size, actors):
+    """Render a DWPose body guide from normalized director instructions. No detector required."""
+    w, h = size
+    im = Image.new("RGB", size)
+    pen = ImageDraw.Draw(im)
+    links = ((1, 2), (1, 5), (2, 3), (3, 4), (5, 6), (6, 7), (1, 8), (8, 9), (9, 10),
+             (1, 11), (11, 12), (12, 13), (1, 0), (0, 14), (14, 16), (0, 15), (15, 17))
+    colors = [tuple(round(x * 255) for x in colorsys.hsv_to_rgb(i / 18, 1, 1)) for i in range(18)]
+    radius = max(2, round(min(w, h) / 170))
+    for index, actor in enumerate(actors):
+        face, action, crop = actor
+        direction = {"left": -1, "front": 0, "right": 1}[face]
+        spacing = w / len(actors)
+        cx = (index + 0.5) * spacing
+        unit = min(spacing * 0.32, h * (0.127 if crop == "full" else 0.235))
+        cy = h * (0.24 if crop == "full" else 0.4)
+        offsets = [(direction * 0.26, -0.65), (0, 0)]
+        for side in (-1, 1):
+            shoulder = (0.49 * side, 0.04)
+            arm = [(side * 0.60, 0.83), (side * 0.64, 1.55)]
+            if action == "hold":
+                arm = [(side * 0.64, 0.84), (side * 0.19 + direction * 0.32, 0.56)]
+            elif action == "fold":
+                arm = [(side * 0.59, 0.73), (-side * 0.35, 0.57)]
+            elif side == (direction or 1):
+                if action in ("reach", "take"):
+                    target = min(2.0, spacing * 0.50 / unit)
+                    arm = [(side * (target + 0.5) / 2, 0.38 if action == "reach" else 0.77),
+                           (side * target, 0.32 if action == "reach" else 0.55)]
+                elif action == "raise":
+                    arm = [(side * 1.12, -0.34), (side * 1.03, -1.14)]
+                elif action == "point":
+                    arm = [(side * 1.14, 0.11), (side * 1.88, 0.06)]
+            offsets.extend([shoulder, *arm])
+        for side in (-1, 1):
+            offsets.extend([(side * 0.34, 1.92), (side * 0.44, 3.40), (side * 0.56, 4.86)])
+        offsets.extend([(direction * 0.19 + side * 0.13, -0.76) for side in (-1, 1)])
+        offsets.extend([(side * 0.32, -0.63) for side in (-1, 1)])
+        points = [(round(cx + x * unit), round(cy + y * unit)) for x, y in offsets]
+        for k, (a, b) in enumerate(links):
+            pen.line((points[a], points[b]), fill=tuple(round(c * 0.6) for c in colors[k]), width=radius * 2)
+        for (x, y), color in zip(points, colors):
+            pen.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
+    stream = io.BytesIO()
+    im.save(stream, "PNG")
+    return stream.getvalue()
+
+
 def repair_bounds(box, size):
     x, y, r, b = box
     w, h = size
@@ -57,7 +109,7 @@ def repair_bounds(box, size):
     return bounds
 
 
-def graph(cfg, seed, prompt, negative, size, people=(), repair=None):
+def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None):
     w, h = size
     nodes = {}
 
@@ -88,35 +140,27 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None):
         return scaled
 
     n = len(people)
-    has_ref = False
-    canvas = None
-    for i, (tag, name) in enumerate(people):
-        if n > 1:
-            region = add(
-                "ConditioningSetAreaPercentageVideo",
-                temporal=1.0,
-                z=0.0,
-                conditioning=encode(tag),
-                width=1 / n,
-                height=1.0,
-                x=i / n,
-                y=0.0,
-                strength=0.85,
-            )
+    if n > 1:
+        # Keep a single latent scene. The feathered regions overlap at hand-off points.
+        background = add("SolidMask", width=w, height=h, value=0.0)
+        fade = max(8, round(w * 0.18 / n))
+        for i, (tag, _) in enumerate(people):
+            left = max(0, round(w * i / n) - fade)
+            right = min(w, round(w * (i + 1) / n) + fade)
+            band = add("SolidMask", width=right - left, height=h, value=1.0)
+            soft = add("FeatherMask", mask=band, top=0, bottom=0,
+                       left=2 * fade if i else 0, right=2 * fade if i + 1 < n else 0)
+            area = add("MaskComposite", destination=background, source=soft, x=left, y=0, operation="add")
+            region = add("ConditioningSetMask", conditioning=encode(tag), mask=area,
+                         set_cond_area="default", strength=0.5)
             positive = add("ConditioningCombine", conditioning_1=positive, conditioning_2=region)
-        if name and not repair:
-            x = round(w * i / n / 16) * 16
-            width = round(w * (i + 1) / n / 16) * 16 - x
-            ref = photo(name, width)
-            if canvas is None:
-                canvas = add("EmptyImage", width=w, height=h, batch_size=1, color=8421504)
-            canvas = add(
-                "ImageCompositeMasked", destination=canvas, source=ref, x=x, y=0, resize_source=False
-            )
-            has_ref = True
-    if has_ref:
-        latent = add("VAEEncode", pixels=canvas, vae=vae)
-    denoise = 0.89 if has_ref else 1.0
+    if guide and not repair:
+        net = add("AnimaLLLiteApply", model=net, model_patch=add("ModelPatchLoader", name=POSE_MODEL),
+                  image=add("LoadImage", image=guide), strength=1.0, start_percent=0.0, end_percent=0.8)
+    denoise = 1.0
+    if n == 1 and people[0][1] and not repair and not guide:
+        latent = add("VAEEncode", pixels=photo(people[0][1], w), vae=vae)
+        denoise = 0.89
     if repair:
         name, box = repair
         x, y, r, b = repair_bounds(box, size) if box is not None else (0, 0, w, h)
@@ -198,7 +242,7 @@ class Comfy:
         return r
 
     def upload(self, path):
-        data = Path(path).read_bytes()
+        data = path if isinstance(path, bytes) else Path(path).read_bytes()
         name = "comic-" + hashlib.sha256(data).hexdigest()[:24] + ".png"
         obj = self.request(
             "upload/image",
@@ -207,7 +251,7 @@ class Comfy:
         ).json()
         return obj["subfolder"] + "/" + obj["name"]
 
-    def render(self, dest, seed, prompt, negative, size, people=(), repair=None):
+    def render(self, dest, seed, prompt, negative, size, people=(), repair=None, poses=()):
         self.request("system_stats")
         start = time.monotonic()
         while True:
@@ -221,9 +265,15 @@ class Comfy:
             with Image.open(repair[0]) as source:
                 size = source.size  # A high-resolution original must not be downscaled.
             repair_bounds(repair[1], size)
-        people = [(tag, self.upload(p) if p and not repair else "") for tag, p in people]
+        guide = None
+        if poses and not repair:
+            available = self.request("object_info/ModelPatchLoader").json().get("ModelPatchLoader")
+            if available and POSE_MODEL in available["input"]["required"]["name"][0]:
+                guide = self.upload(pose_map(size, poses))
+        use_portrait = len(people) == 1 and not repair and not guide
+        people = [(tag, self.upload(p) if p and use_portrait else "") for tag, p in people]
         uploaded = (self.upload(repair[0]), repair[1]) if repair else None
-        nodes = graph(self.cfg, seed, prompt, negative, size, people, uploaded)
+        nodes = graph(self.cfg, seed, prompt, negative, size, people, uploaded, guide)
         stamp, info = self._node_cache.get(self.base, (0, None))
         if not info or time.monotonic() - stamp > 300:
             info = frozenset(self.request("object_info").json())

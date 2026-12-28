@@ -417,13 +417,13 @@ function renderComics(d){
   let card=add(to,'div','comic-row');
   const id=j.id;
   badgeText(card,d.status[j.status]);
-  add(card,'strong','', '  #'+String(id).padStart(3,'0')+'   '+(j.title||'正在规划'));
+  add(card,'strong','', '  任务 T'+String(id).padStart(3,'0')+'   '+(j.title||'正在规划'));
   note(card,j.kind+'   ·   '+(j.total?j.done+' / '+j.total+' 格   ·   预计剩余 '+j.eta:'待分镜')+(j.priority===100?'   ·   已置顶':''));
   if(comicView===1){
     const row=actions(card);
     if(['queued','drawing','planning','paused'].includes(j.status)){
      for(const [op,title] of [['top','置顶'],j.status==='paused'?['resume','恢复']:['pause','暂停'],...(!j.started?[['cancel','取消']]:[])])
-       write(row,title,()=>({op,id}),'','对任务 #'+id+' 执行'+title+'。');
+       write(row,title,()=>({op,id}),'','对任务 T'+id+' 执行'+title+'。');
     }else if(['uncertain','rejected'].includes(j.status))write(row,'重发',()=>({op:'resend',id}),'','先核对群内送达情况。将重新发送已有成品。');
   }
  };
@@ -442,15 +442,21 @@ function renderComics(d){
    note(a,'置顶和暂停在分镜边界生效。尚未开始绘图的任务可取消并返还次数。');
    d.queue.forEach(j=>lineup(a,j));if(!d.queue.length)note(a,'队列为空。');
  }else if(comicView===2||comicView===3){
-   const books=comicView===2,items=books?d.jobs:d.people,wrap=box(books?'作品与修订记录':'人物档案与版本');
+   const books=comicView===2,items=books?d.jobs:d.people,wrap=box(books?'已出版作品与任务记录':'人物档案与版本');
    if(!items.length)note(wrap,'本页没有记录。');
    for(const item of items){
      let a=add(wrap,'div','comic-row');
      if(books){
       let id=item.id;
-      badgeText(a,d.status[item.status]);add(a,'strong','','  #'+id+'   '+(item.title||'未定稿'));
-      note(a,[item.author,item.mode,item.pages+' 页',item.total+' 格','第 '+item.episode+' 话',item.parent?'源自 #'+item.parent:'独立创作'].join('   ·   '));
+      const issue=item.number?'作品 #'+String(item.number).padStart(3,'0'):'任务 T'+String(id).padStart(3,'0');
+      badgeText(a,d.status[item.status]);add(a,'strong','','  '+issue+'   '+(item.title||'未定稿'));
+      note(a,[item.author,item.mode,item.pages+' 页',item.total+' 格','第 '+item.episode+' 话',item.parent_number?'源自 #'+String(item.parent_number).padStart(3,'0'):'独立创作'].join('   ·   '));
       const row=actions(a);
+      if(item.status==='failed'&&item.retry_pid){
+        const part=item.retry_pid==='cover'?'封面':item.retry_pid.startsWith('ref-')?'人物参考图':'第 '+item.retry_pid+' 格';
+        note(a,part+'未通过复审，未分配作品编号。已通过的分镜会保留。');
+        write(row,'返工'+part,()=>({op:'retry_frame',id,pid:item.retry_pid}),'primary','给这一张增加一次修订机会，随后继续未完成的制作。不会再次扣投稿次数，成功后将发回原会话。');
+      }
       if(['published','rejected','uncertain'].includes(item.status)){
         let select=add(row,'select');select.setAttribute('aria-label','选择预览页');
         for(let i=0;i<=item.pages;i++)add(select,'option','',i?'正文 '+i:'封面').value=i;
@@ -459,10 +465,10 @@ function renderComics(d){
         if(item.status==='published'){
           const pid=add(row,'select');pid.setAttribute('aria-label','选择重绘分镜');
           for(let i=0;i<=item.total;i++)add(pid,'option','',i?'第 '+i+' 格':'封面').value=i||'cover';
-          write(row,'重绘',()=>({op:'redraw',id,pid:pid.value}),'','生成新编号，保留原作。将调用绘图服务。');
+          write(row,'重绘',()=>({op:'redraw',id,pid:pid.value}),'','保留原作，成功出刊后分配新编号。将调用绘图服务。');
         }
       }
-      if(['published','rejected','uncertain','failed'].includes(item.status))write(row,'删除',()=>({op:'delete',id}),'berry','永久删除 #'+id+' 的成品与剧本，无法撤销。');
+      if(['published','rejected','uncertain','failed'].includes(item.status))write(row,'删除',()=>({op:'delete',id}),'berry','永久删除 '+issue+' 的成品与剧本，无法撤销。');
      }else{
        const detail=JSON.parse(item.detail),id=item.version,user=item.user;
        badgeText(a,'V'+id);add(a,'strong','','   '+detail.name+'   ·   '+user);
@@ -485,7 +491,7 @@ function renderComics(d){
    const local=box('本地 C 绘图   /   '+c.workflow);
    note(local,'制作时需要保持本机 ComfyUI 和漫画社连接器在线。局部修复只替换审稿框内的像素。');
    note(local,'C 不可用时，制作失败并退还已扣的投稿次数，不会转用 N。');
-   const params=fields(local,[['model','模型'],['lora','画风 LoRA'],['weight','画风权重'],['steps','采样步数'],['cfg','CFG'],['pixels','基准边长'],['highres','高清放大'],['refine','每格最多修订次数']]);
+   const params=fields(local,[['model','模型'],['lora','画风 LoRA'],['weight','画风权重'],['steps','采样步数'],['cfg','CFG'],['pixels','基准边长'],['highres','高清放大'],['refine','每格自动重画上限（0 至 2）']]);
    const buttons=actions(local);
    write(buttons,'保存绘图参数',()=>({op:'save',patch:params()}),'primary');
    write(buttons,'测试 C 出图',()=>({op:'test_c'}),'','将在本机绘制一张测试图，会占用显卡。');diag(local);
