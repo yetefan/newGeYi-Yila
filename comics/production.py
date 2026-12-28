@@ -7,7 +7,7 @@ import random
 import shutil
 import threading
 import time
-from .director import Director, match_solo_traits, yila_profile
+from .director import Director, conflicts, excluded_tags, match_solo_traits, yila_profile
 from .backend import Backend
 from .ledger import Ledger, dump
 from .layout import render
@@ -15,6 +15,25 @@ from .layout import render
 
 def panels(plan):
     return [f for p in plan["pages"] for f in p["panels"]] + [plan["cover"]]
+
+
+def current_review(row, cfg):
+    if not row.get("review"):
+        return {}
+    result = json.loads(row["review"])
+    # A resumed pre-upgrade frame only has prose in hint. Review the image before
+    # spending its next authorized revision, never use that prose as conditioning.
+    if result["result"] in ("local", "redraw") and not (result.get("positive") and result.get("negative")):
+        if row["version"] < cfg.get("rework", {}).get(row["pid"], cfg["refine"]):
+            return {}
+    return result
+
+
+def redraw_traits(tags, excluded):
+    # The backend uses these both for the shared scene and for each regional mask.
+    return ", ".join(
+        tag.strip() for tag in re.split(r"[,，;；]", tags) if tag.strip() and not conflicts(tag, excluded)
+    )
 
 
 def eta(count):
@@ -227,14 +246,11 @@ class Production:
             )
             # Commit a shared reference only after visual review.
             row = self.latest(j["id"], pid)
-            if (
-                not row
-                or not row["checksum"]
-                or (row["review"] and json.loads(row["review"])["result"] != "pass")
-            ):
+            result = current_review(row, cfg)
+            if not row or not row["checksum"] or (result and result["result"] != "pass"):
                 return self.paint(j, cfg, plan, frame, row)
             src = self.path(j["id"], pid, row["version"])
-            if not row["review"]:
+            if not result:
                 answer = self.director.check(j, cfg, [frame], [src], {})[pid]
                 with self.db.tx() as c:
                     c.execute(
@@ -271,29 +287,27 @@ class Production:
             result = (last["seed"], "recovered", hashlib.sha256(dest.read_bytes()).hexdigest(), 0)
         else:
             if last:
-                hint = json.loads(last["review"])
-                scene = f.get("c") or f["n"]
-                target = hint["hint"].strip()
-                if hint["result"] == "local" and target:
-                    prompt = target
-                elif hint["result"] == "redraw" and len(target.split()) >= 12:
-                    prompt = target  # A complete replacement shot supersedes the failed layout.
-                else:
-                    prompt = ", ".join(part for part in (scene, target) if part)
-                if f["characters"] == ["Y"]:
-                    prompt = match_solo_traits(prompt, plan["cast"]["Y"]["prompt"])
-                f = f | {"c": prompt}
-                if hint["result"] == "local":
-                    if not hint.get("region"):
+                verdict = json.loads(last["review"])
+                if verdict["result"] in ("local", "redraw"):
+                    prompt = verdict["positive"]
+                    if f["characters"] == ["Y"]:
+                        prompt = match_solo_traits(prompt, plan["cast"]["Y"]["prompt"])
+                    f = f | {"c": prompt, "negative": verdict["negative"]}
+                if verdict["result"] == "local":
+                    if not verdict.get("region"):
                         raise ValueError("missing repair region")
-                    repair = (self.path(i, pid, last["version"]), hint["region"])
-                elif (
-                    len(f["characters"]) < 2
+                    repair = (self.path(i, pid, last["version"]), verdict["region"])
+                if verdict["result"] == "redraw":
+                    excluded = excluded_tags(f["negative"])
+                    people = [(redraw_traits(tags, excluded), path) for tags, path in people]
+                if (
+                    verdict["result"] == "redraw"
+                    and len(f["characters"]) < 2
                     and pid.isdigit()
                     and int(pid) > 1
                     and re.search(
                         "连续性|同一[座间栋]|same (?:building|scene)|architectural continuity",
-                        hint["reason"] + " " + hint["hint"],
+                        verdict["reason"] + " " + verdict["instruction"],
                         re.I,
                     )
                 ):
@@ -338,7 +352,7 @@ class Production:
         for f in frames:
             pid = f["id"]
             row = self.latest(i, pid)
-            result = json.loads(row["review"]) if row.get("review") else {}
+            result = current_review(row, cfg)
             if not row or not row["checksum"] or (result and result["result"] != "pass"):
                 if batch and (len(batch) >= 4 or pid == "cover" or row):
                     break

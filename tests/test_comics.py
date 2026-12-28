@@ -422,10 +422,10 @@ def test_director_uses_c_for_storyboard_and_review(studio):
     studio.director.plan(job, cfg, {}, {}, {}, [])
     assert request.call_args.args[4]["model"] == cfg["model"]
     assert 4 in request.call_args.args[2] and 5 not in request.call_args.args[2]
-    frame = dict(id="1", scene="snow", characters=[], dialogue=[], n="legacy", c="snowing")
+    frame = dict(id="1", scene="snow", characters=[], dialogue=[], n="legacy", c="snowing", negative="rain")
     studio.director.check(job, cfg, [frame], [], {})
     check = request.call_args.args[4]["review"][0]
-    assert check["c"] == "snowing" and "n" not in check
+    assert check["c"] == "snowing" and "n" not in check and check["negative"] == "rain"
 
 
 @pytest.mark.parametrize("region", [None, [], [0, 0, 1, 1], [1, 0, 0, 1], [-1, 0, 0.3, 1]])
@@ -433,6 +433,91 @@ def test_local_review_rejects_missing_or_full_region(region):
     item = dict(id="1", result="local", region=region, reason="hand", avoid=[])
     with pytest.raises(ValueError):
         review(dict(items=[item]), ["1"])
+
+
+def ruler_review(result="local"):
+    return dict(id="2", result=result, reason="手边有悬浮木尺", instruction="移除木尺，让双手接住纸袋",
+                positive="open palms receiving a paper bag", negative="wooden ruler, extra fingers, watermark",
+                region=[0.1, 0.3, 0.7, 0.8], avoid=[])
+
+
+@pytest.mark.parametrize("result", ["local", "redraw"])
+def test_one_visual_call_supplies_both_comfy_prompts(studio, result):
+    from newGeYi.comics.drawing import graph
+
+    db = studio.db
+    i = db.submit("ruler", "s", "10001", "a", {})[0]
+    db.folder(i).mkdir(parents=True, exist_ok=True)
+    frame = dict(id="2", scene="接纸袋", characters=["F1", "F2"], dialogue=[], ratio=1,
+                 c="old scene, wooden ruler", negative="old constraint")
+    plan = dict(cast={"F1": dict(prompt="dark hair, holding wooden_ruler, green eyes"),
+                      "F2": dict(prompt="blue hair")}, refs={"F1": "a.png", "F2": "b.png"})
+    j = db.get(i) | {"plan": dump(plan)}
+    cfg = db.config()
+    src = studio.path(i, "2", 0)
+    Image.new("RGB", (192, 192), "white").save(src)
+    answer = ruler_review(result) | {"hint": "Remove the wooden ruler"}
+    chat = studio.r.gateway.chat
+    chat.return_value = SimpleNamespace(ok=True, text=dump(dict(items=[answer])))
+    verdict = studio.director.check(j, cfg, [frame], [src], {})["2"]
+    assert verdict["instruction"] == answer["instruction"] and "hint" not in verdict
+    with patch("newGeYi.comics.drawing.Comfy.render", return_value="digest") as draw:
+        studio.paint(j, cfg, plan, frame, dict(version=0, checksum="original", review=dump(verdict)))
+    chat.assert_called_once()
+    assert chat.call_args.args[0].vision_required
+    draw.assert_called_once()
+    _, seed, positive, negative, size, people, repair = draw.call_args.args
+    assert answer["positive"] in positive and answer["negative"] in negative
+    assert "old constraint" not in negative and "old scene" not in positive
+    if result == "local":
+        assert positive == answer["positive"] and people == [] and repair == (src, answer["region"])
+    else:
+        assert repair is None and people[0][0] == "dark hair, green eyes"
+        assert "holding wooden_ruler" in plan["cast"]["F1"]["prompt"]
+    nodes = graph(cfg, seed, positive, negative, size, people, repair)
+    encoded = [n["inputs"]["text"] for n in nodes.values() if n["class_type"] == "CLIPTextEncode"]
+    assert "wooden ruler" in encoded[1]
+    assert all("ruler" not in s.lower() for s in encoded[:1] + encoded[2:])
+    for s in encoded:
+        assert all(answer[k] not in s for k in ("instruction", "reason", "hint"))
+
+
+@pytest.mark.parametrize("bad", [
+    {"positive": "Remove the ruler and fix the hands"}, {"positive": "open palms without props"},
+    {"positive": "hands holding a Wooden_Ruler"}, {"negative": "  "}, {"instruction": None},
+    {"positive": None, "hint": "Remove the wooden ruler"},
+])
+def test_review_does_not_send_malformed_edits_to_drawer(bad):
+    with pytest.raises(ValueError):
+        review(dict(items=[ruler_review() | bad]), ["2"])
+
+
+def test_review_corrects_invalid_hint_once_for_the_whole_batch(studio):
+    edit = ruler_review()
+    passed = dict(id="1", result="pass", reason="ok", avoid=[])
+    frames = [dict(id=pid, scene="shop", c="counter", characters=[], dialogue=[]) for pid in ("1", "2")]
+    bad = SimpleNamespace(ok=True, text=dump(dict(items=[passed, edit | {"positive": "Remove ruler"}])))
+    good = SimpleNamespace(ok=True, text=dump(dict(items=[passed, edit])))
+    chat = studio.r.gateway.chat
+    chat.side_effect = [bad, good, bad, bad]
+    args = (dict(scope="s"), studio.db.config(), frames, [], {})
+    checked = studio.director.check(*args)
+    assert chat.call_count == 2 and "positive" not in checked["1"]
+    assert checked["2"]["negative"] == edit["negative"]
+    with pytest.raises(ValueError, match="invalid model JSON"):
+        studio.director.check(*args)
+    assert chat.call_count == 4
+
+
+def test_old_hint_rechecked_only_on_authorized_rework():
+    from newGeYi.comics.production import current_review
+
+    old = dict(result="local", hint="remove the wooden ruler", region=[0.1, 0.3, 0.7, 0.8])
+    row = dict(pid="2", version=1, review=dump(old))
+    assert current_review(row, {"refine": 1}) == old
+    assert current_review(row, {"refine": 1, "rework": {"2": 2}}) == {}
+    passed = dict(result="pass", reason="ok")
+    assert current_review(row | {"review": dump(passed)}, {"refine": 2}) == passed
 
 
 def test_comfy_highres_repair_preserves_outside_box(tmp_path):
@@ -566,7 +651,7 @@ def test_only_failed_frame_can_be_resumed_by_panel(studio, tmp_path):
 
     def check(j, cfg, frames, images, context):
         return {f["id"]: dict(result="redraw" if f["id"] == "2" and not j["attempt"] else "pass",
-                              hint="a cloud", reason="sky") for f in frames}
+                              instruction="补上云朵", positive="a cloud", negative="rain", reason="sky") for f in frames}
 
     studio.backend.draw = draw
     studio.director.check = check
@@ -586,6 +671,17 @@ def test_only_failed_frame_can_be_resumed_by_panel(studio, tmp_path):
     handle(studio, request, True)
     with pytest.raises(Refused):
         handle(studio, request, True)
+    # Older failed tasks contain a prose hint, even after the code is upgraded.
+    with db.tx() as c:
+        c.execute("UPDATE frames SET review=? WHERE job=? AND pid='2' AND version=1",
+                  (dump(dict(result="redraw", reason="sky", hint="Remove the ruler")), i))
+    revised = ruler_review("redraw")
+    studio.director.check = Mock(return_value={"2": revised})
+    studio.work()
+    studio.director.check.assert_called_once()
+    assert [f["id"] for f in studio.director.check.call_args.args[2]] == ["2"]
+    assert draws == ["1", "2", "2"] and studio.latest(i, "2")["version"] == 1
+    studio.director.check = check
     with patch("newGeYi.comics.production.render") as render:
         for _ in range(10):
             studio.work()
@@ -712,7 +808,8 @@ def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_pa
             dict(id=f["id"], region=[0.1, 0.2, 0.6, 0.7],
                  result=("local" if f["id"] == "3" else "redraw") if f["id"] in ("1", "3") and not db.one(
                 "select 1 from frames where job=? and pid=? and version=1", job, f["id"]
-            ) else "pass", reason="pose", hint="fix hands", avoid=[], bubbles=[])
+            ) else "pass", reason="pose", instruction="修复手部", positive="open palms",
+                 negative="extra fingers", avoid=[], bubbles=[])
             for f in data["review"]
         ]))
 
@@ -755,9 +852,8 @@ def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_pa
         if version == 0:
             assert identity in single and "blue sky" in single
         else:
-            assert single == "fix hands"
+            assert single == "open palms"
     assert identity in draws["frame-cover-0.png"]
-    assert "fix hands" in draws["frame-3-1.png"]
     assert not db.profile("Y")
 
 
@@ -806,7 +902,7 @@ def test_end_to_end_resume_repair_and_redraw(studio, tmp_path):
             pid = f["id"]
             out[pid] = dict(
                 result="redraw" if pid == "2" and pid not in originals else "pass",
-                hint="stars",
+                instruction="补充星星", positive="stars", negative="clouds",
                 reason="diff",
             )
             originals.append(pid)

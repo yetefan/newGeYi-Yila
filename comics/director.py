@@ -29,9 +29,12 @@ Y 仅在剧情需要时登场。Y 的形象以 characters.Y 为准，不能沿�
     dump(KINDS),
 )
 REVIEW = """图片顺序为 context 中标注的前格和各自的角色参考图，之后按 review 的顺序提供待审分镜。每格人物按画面从左至右对应 characters。仅检查该格出场人物，不要将别人的服饰或发色用于 Y。仅返回 JSON {"items":[{"id":"对应分镜编号","result":"pass 或 local 或 redraw 或 unclear",
-"reason":"观察结果","hint":"用英文描述修复后应有的画面","region":[0.2,0.2,0.6,0.6],"avoid":[[0.2,0.2,0.7,0.6]],
+"reason":"观察结果及判定原因","instruction":"中文修复要求","positive":"英文正向画面描述","negative":"英文负向标签","region":[0.2,0.2,0.6,0.6],"avoid":[[0.2,0.2,0.7,0.6]],
 "bubbles":[{"at":[0.2,0.1],"to":[0.5,0.5]}]}]}。只列待审图片，每张一项，避免框含脸、关键物体与动作。可选 color 为同场景色偏校正 RGB 三个整数，-6 至 6，默认全零，勿改变叙事性光线。
-坐标为左上原点归一化的左上右下。local 必须给出仅包住问题区域的 region，不得用整幅图。不影响阅读、身份辨认和关键动作的微小饰品、皱褶、色差及背景细节差异允许 pass。可圈定的乱码、手部或小道具错误优先 local，给出框内目标内容。身份错误、关键动作缺失、重复人物、场景分裂才用 redraw，hint 写完整英文替代镜头，保留关键动作、角色、服装、共享环境，简化非核心细节。禁止用 pass 掩盖严重问题。bubbles 按对白顺序，at 为气泡中心，to 为说话者。"""
+坐标为左上原点归一化的左上右下。local 必须给出仅包住问题区域的 region，不得用整幅图。不影响阅读、身份辨认和关键动作的微小饰品、皱褶、色差及背景细节差异允许 pass。可圈定的乱码、手部或小道具错误优先 local。身份错误、关键动作缺失、重复人物、场景分裂才用 redraw。禁止用 pass 掩盖严重问题。bubbles 按对白顺序，at 为气泡中心，to 为说话者。
+每格都给出 reason。pass 和 unclear 可省略修复字段。local 和 redraw 必须在同一项中同时给出非空 instruction、positive、negative，禁止合并成 hint。
+instruction 说明要改什么，只有 positive 和 negative 进入 C 绘图。positive 只用英文描述修好后可见的内容，不能出现待删除的物件或 remove、fix、without 等修改或否定指令。local 只写框内的目标画面。redraw 写完整替代镜头，保留关键动作、角色、服装和共享环境。
+negative 用逗号分隔的英文标签，列出本格应排除的具体物件、瑕疵并保留原负向中仍适用的限制。沿用人物描述中错误物件的英文原名，勿排除目标内容。正负两栏将完整替换原词。"""
 
 
 def data_url(path, limit=768):
@@ -196,6 +199,19 @@ def coord(a, n):
     return a
 
 
+def prompt_words(value):
+    return " ".join(re.findall(r"[a-z0-9]+", value.lower()))
+
+
+def excluded_tags(negative):
+    return {prompt_words(tag) for tag in re.split(r"[,，;；]", negative)} - {""}
+
+
+def conflicts(value, excluded):
+    words = f" {prompt_words(value)} "
+    return any(f" {tag} " in words for tag in excluded)
+
+
 def review(o, ids):
     results = {}
     for item in o["items"]:
@@ -212,11 +228,23 @@ def review(o, ids):
         region = coord(item.get("region") or [0, 0, 1, 1], 4)
         if item["result"] == "local":
             require(region != [0, 0, 1, 1], "局部修复需要明确范围")
+        repair = {}
+        if item["result"] in ("local", "redraw"):
+            positive = text(item.get("positive"), 2800)
+            negative = text(item.get("negative"), 2800)
+            require(all(re.search("[a-zA-Z]", s) and not re.search(r"[\u4e00-\u9fff]", s)
+                        for s in (positive, negative)), "修订需要英文正负提示词")
+            require(not re.search(
+                r"\b(remove|erase|delete|replace|fix|avoid|without|no|not|exclude|get rid of)\b",
+                prompt_words(positive),
+            ), "正向提示词不能包含修改或否定指令")
+            require(not conflicts(positive, excluded_tags(negative)), "正负提示词冲突")
+            repair = dict(instruction=text(item.get("instruction")), positive=positive, negative=negative)
         results[pid] = dict(
             color=color,
             result=item["result"],
             reason=text(item["reason"]),
-            hint=str(item.get("hint") or "")[:500],
+            **repair,
             region=region,
             avoid=[coord(a, 4) for a in item["avoid"][:30]],
             bubbles=[dict(at=coord(b["at"], 2), to=coord(b["to"], 2)) for b in item.get("bubbles", [])[:3]],
@@ -262,7 +290,12 @@ class Director:
                     dict(role="assistant", content=res.text[:24000]),
                     dict(
                         role="user",
-                        content="上次结构不合规。按系统 JSON 契约重写完整对象，逐一核对页数、版型、说话者、角色和坐标。",
+                        content=(
+                            "按系统 JSON 契约重写所有待审项，核对编号和坐标。local 和 redraw 需分别填写修复要求、英文正向和负向。"
+                            "正向只描述修好的画面，排除项只写在负向，修改指令只写进 instruction。"
+                            if 6 in roles else
+                            "上次结构不合规。按系统 JSON 契约重写完整对象，逐一核对页数、版型、说话者、角色和坐标。"
+                        ),
                     ),
                 ]
 
@@ -300,7 +333,7 @@ class Director:
                 appearances={k: cast[k]["prompt"] for k in cast if k in visible},
                 review=[
                     {k: f[k] for k in ("id", "scene", "characters", "dialogue")}
-                    | {"c": f.get("c") or f["n"]}
+                    | {"c": f.get("c") or f["n"], "negative": f.get("negative", "")}
                     for f in frames
                 ],
             ),
