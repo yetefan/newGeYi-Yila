@@ -8,18 +8,15 @@ import threading
 import time
 from uuid import uuid4
 
-from .backend import DEFAULT, Comfy
+from .drawing import DEFAULT
 from .director import data_url, profile
 from .ledger import PROMPTS, Refused, dump, cycle
 from .private import store_key
 from .service import STATUS
-from .production import panels
+from .production import eta, panels
 
 RANGES = {
-    "weight": (0.1, 1.5),
     "pixels": (512, 1024),
-    "steps": (4, 45),
-    "cfg": (1, 10),
     "refine": (0, 2),
     "threshold": (1, 999999),
     "priority": (1, 99),
@@ -37,26 +34,17 @@ def settings(patch):
         if k in RANGES:
             lo, hi = RANGES[k]
             if (
-                type(value) not in ((float, int) if k in ("weight", "cfg", "scale") else (int,))
+                type(value) not in ((float, int) if k == "scale" else (int,))
                 or not lo <= value <= hi
             ):
                 raise Refused("参数超出范围")
-        elif k in ("daily", "highres", "n_paused"):
+        elif k in ("daily", "n_paused"):
             if type(value) != bool:
                 raise ValueError()
-        elif k in ("writer", "vision", "lora", "model", "emoji", "c_url") or re.fullmatch("p[0-6]", k):
+        elif k in ("writer", "vision", "emoji") or re.fullmatch("p[0-6]", k):
             if not isinstance(value, str) or len(value) > (8000 if len(k) == 2 else 300):
                 raise ValueError()
-            if k == "c_url" and not re.fullmatch(r"http://127\.0\.0\.1:[1-9]\d{1,4}", value):
-                raise Refused("只允许连接回环地址")
             if k == "emoji" and not value.isdecimal():
-                raise ValueError()
-            if k in ("lora", "model") and (
-                ".." in value
-                or ":" in value
-                or value.startswith(("/", "\\"))
-                or not value.endswith(".safetensors")
-            ):
                 raise ValueError()
             if len(k) == 2 and not value.strip():
                 raise ValueError()
@@ -70,18 +58,16 @@ def diagnostic(studio, op, cfg, idx):
     file = db.home / "diagnostic.png"
     try:
         with studio.lock:
-            if op in ("test_c", "test_n"):
-                draw = (
-                    Comfy(cfg).render
-                    if op == "test_c"
-                    else lambda *a: studio.backend.n(cfg, *a, test=True, tries=1)
-                )
-                draw(
+            if op == "test_n":
+                studio.backend.n(
+                    cfg,
                     file,
                     764830,
                     "a paper boat on rain water, street lights, no humans",
                     "letters",
                     (768, 768),
+                    test=True,
+                    tries=1,
                 )
                 result = "出图成功"
             else:
@@ -122,7 +108,7 @@ def handle(studio, p, write):
             if ident not in range(7):
                 raise ValueError()
             db.set(**{"p" + str(ident): PROMPTS[ident].read_text("utf-8-sig")})
-        elif op in ("test_c", "test_n", "test_prompt"):
+        elif op in ("test_n", "test_prompt"):
             if op == "test_prompt" and ident not in range(7):
                 raise ValueError()
             if cfg.get("diagnostic") == "测试中" and time.time() - cfg.get("tested", 0) < 900:
@@ -190,7 +176,10 @@ def handle(studio, p, write):
     queue = db.rows("""SELECT id,title,status,kind,done,total,priority,started FROM jobs
           WHERE status IN ('queued','planning','drawing','paused','ready','sending','uncertain','rejected')
           ORDER BY priority DESC,id LIMIT 80""")
-    config = {k: cfg.get(k) for k in list(DEFAULT) + ["diagnostic"]}
+    for job in queue:
+        job["eta"] = eta(job["total"] - job["done"]) if job["total"] else ""
+    legacy = {"c_url", "model", "lora", "weight", "steps", "cfg", "highres", "workflow"}
+    config = {k: cfg.get(k) for k in list(DEFAULT) + ["diagnostic"] if k not in legacy}
     try:
         configured = bool(studio.backend.key())
     except OSError:

@@ -6,7 +6,7 @@ CARDS, STATS = '卡牌社', '统计社'
 
 def sections(page, state):
     prefix = state.get('prefix', '伊菈')
-    features = state.get('features', ('daily', 'press', 'cards', 'life', 'shrimp'))
+    features = state.get('features', ('daily', 'press', 'cards', 'life', 'shrimp', 'comics'))
     shrimp = state.get('shrimp') and 'shrimp' in features
     daily = 'daily' in features
     def named(*commands):
@@ -30,6 +30,8 @@ def sections(page, state):
         return groups
     departments = named('出版社' if 'press' in features else '',
                         CARDS if 'cards' in features else '', STATS if daily or shrimp else '')
+    if 'comics' in features:
+        departments.append('伊菈漫画社' if prefix == '伊菈' else '漫画社')
     return [
         ('日常与生活', 'DAILY LIFE', named('状态', '生活' if 'life' in features else '', '叫我 名字', '我的称呼')),
         ('记忆与羁绊', 'MEMORIES', named('我的记忆', '共同经历', '我的约定', '世界书状态', '剧情模式 开/关')),

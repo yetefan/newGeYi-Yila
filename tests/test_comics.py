@@ -74,7 +74,19 @@ def test_atomic_limit_replay_and_refund(studio):
     db.submit("m", "a", "u", "a", {}, master=True, now=at(17))
     assert db.remaining("u", at(17)) == 1
     assert cycle(at(17, 59)) != cycle(at(18))
-    assert eta(24) == "36 分钟"
+    assert eta(0) == "0 秒"
+    assert eta(1) == "45 秒"
+    assert eta(2) == "1 分钟 30 秒"
+    assert eta(7) == "5 分钟 15 秒"
+    assert eta(24) == "18 分钟"
+
+
+def test_queue_estimate_matches_panel(studio):
+    db = studio.db
+    i = db.submit("eta", "s", "u", "author", {})[0]
+    assert handle(studio, {}, False)["queue"][0]["eta"] == ""
+    db.update(i, total=7, done=4)
+    assert handle(studio, {}, False)["queue"][0]["eta"] == "2 分钟 15 秒"
 
 
 def test_threshold_once(studio):
@@ -233,18 +245,88 @@ def test_dual_failure(studio):
     studio.tell.assert_called_once()
 
 
-def test_retry_retains_pages(studio):
+def ready_book(studio, pages=2, *, scope=None, kind="投稿", user="10001"):
     db = studio.db
-    scope = message("").session.as_text()
-    i = db.submit("x", scope, "u", "a", {})[0]
-    db.update(i, status="ready", pages=8)
+    scope = scope or message("").session.as_text()
+    i = db.submit("x", scope, user, "a", {}, kind=kind)[0]
+    db.update(i, status="ready", pages=pages)
     path = db.folder(i) / "pages"
     path.mkdir(parents=True)
-    for k in range(9):
+    for k in range(pages + 1):
         Image.new("RGB", (128, 128)).save(path / f"{k:03d}.png")
-    studio.llbot = Mock(
-        side_effect=[{"message_id": "1"}, UploadRejected(), UploadRejected(), {"message_id": "2"}]
-    )
+    return i
+
+
+def test_directory_lists_enabled_comic_command():
+    from newGeYi.presentation.departments import sections
+    for features, expected in [(("comics",), True), (("cards", "daily"), False)]:
+        rows = sections("", {"features": features})
+        assert ("伊菈漫画社" in [cmd for _, _, commands in rows for cmd in commands]) == expected
+    commands = next(row for title, _, row in sections("", {}) if title == "业务部门")
+    assert commands == ["伊菈出版社", "伊菈卡牌社", "伊菈统计社", "伊菈漫画社"]
+    assert parse(message(commands[-1])) == ("漫画社", "")
+
+
+@pytest.mark.parametrize("pages", [1, 8, 20])
+def test_whole_book_then_one_group_mention(studio, pages):
+    i = ready_book(studio, pages)
+    studio.llbot = Mock(side_effect=[{"message_id": 41}, {"message_id": 42}])
+    studio.deliver(at(18))
+    studio.deliver(at(18, 1))
+    book, ping = studio.llbot.call_args_list
+    assert book.args[0] == "send_group_forward_msg"
+    assert book.args[1]["group_id"] == ping.args[1]["group_id"] == 30001
+    nodes = book.args[1]["messages"]
+    assert [n["data"]["content"][0]["data"]["file"].rsplit("/", 1)[-1] for n in nodes] == [
+        f"{k:03d}.png" for k in range(pages + 1)
+    ]
+    assert ping.args[0] == "send_group_msg"
+    assert ping.args[1]["message"][0] == {"type": "at", "data": {"qq": "10001"}}
+    assert f"#{i:03d}" in ping.args[1]["message"][1]["data"]["text"]
+    assert {r["mid"] for r in studio.db.rows("SELECT mid FROM receipts WHERE job=?", i)} == {"41", "42"}
+    assert studio.db.get(i)["sent"] == pages + 1
+    assert studio.db.get(i)["status"] == "published"
+
+
+def test_mention_timeout_cannot_replay_or_refund_book(studio):
+    i = ready_book(studio)
+    studio.llbot = Mock(side_effect=[{"message_id": 41}, TimeoutError(), {"message_id": 43}, {"message_id": 44}])
+    studio.deliver(at(18))
+    studio.deliver(at(18, 1))
+    assert studio.db.get(i)["status"] == "published" and studio.db.get(i)["charged"]
+    assert studio.llbot.call_count == 2
+    studio.handle(message("漫画社作品 001"), "漫画社作品", str(i))
+    studio.db.command(i, "resend")
+    studio.deliver(at(18, 2))
+    assert [entry.args[0] for entry in studio.llbot.call_args_list[2:]] == ["send_group_forward_msg"] * 2
+
+
+def test_single_message_fallback_and_private_read(studio):
+    i = ready_book(studio, 12, scope="a:qq:onebot:private:-:10001")
+    studio.llbot = Mock(side_effect=[UploadRejected(), {"message_id": 41}])
+    studio.deliver(at(18))
+    first, fallback = studio.llbot.call_args_list
+    assert first.args[0] == "send_private_forward_msg"
+    assert fallback.args[0] == "send_private_msg" and fallback.args[1]["user_id"] == 10001
+    assert [m["type"] for m in fallback.args[1]["message"]] == ["image"] * 13
+    assert studio.db.get(i)["status"] == "published"
+
+
+@pytest.mark.parametrize("result", [TimeoutError(), {}, {"message_id": "0"}])
+def test_unconfirmed_forward_never_resends_or_pings(studio, result):
+    i = ready_book(studio)
+    studio.llbot = Mock(side_effect=[result])
+    studio.deliver(at(18))
+    studio.deliver(at(18, 1))
+    assert studio.llbot.call_count == 1
+    assert studio.db.get(i)["status"] == "uncertain" and not studio.db.get(i)["sent"]
+
+
+def test_retry_retains_pages(studio):
+    db = studio.db
+    i = ready_book(studio, 8, user="u")
+    db.update(i, sent=8)  # Previous version already sent the first batch.
+    studio.llbot = Mock(side_effect=[UploadRejected(), UploadRejected(), {"message_id": "2"}])
     studio.deliver(at(18))
     assert db.get(i)["sent"] == 8
     studio.deliver(at(18, 1))
@@ -274,16 +356,77 @@ def test_terminal_rejection_refunds_original_period(studio):
     assert db.get(i)["status"] == "published" and db.remaining("u", at(17)) == 4
 
 
-def test_backend_preference(studio, tmp_path):
-    f = dict(c="c", n="n", negative="bad")
-    bk = studio.backend
+@pytest.mark.parametrize("legacy", [{}, {"n_first": False}, {"n_first": True}])
+def test_draw_only_n_even_for_old_jobs(studio, tmp_path, legacy):
+    frame = dict(c="local", n="remote", negative="bad")
     with (
-        patch("newGeYi.comics.backend.Comfy.render", side_effect=["c", OSError(), OSError(), "c"]),
-        patch.object(bk, "n", return_value="n") as fallback,
+        patch("newGeYi.comics.drawing.Comfy.render") as local,
+        patch.object(studio.backend, "n", side_effect=["digest", TimeoutError()]) as remote,
+    ):
+        args = (1, DEFAULT | legacy, tmp_path / "panel.png", frame, 1, [("blue eyes", None)])
+        assert studio.backend.draw(*args, seed=45)[:3] == (45, "N", "digest")
+        assert remote.call_args.args[3] == "remote, blue eyes"
+        with pytest.raises(TimeoutError):
+            studio.backend.draw(*args, seed=46)
+        assert remote.call_count == 2
+        local.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["paused", "unconfigured", "timeout", "balance", "unavailable"])
+def test_n_failure_refunds_and_never_uses_local_draw(studio, failure):
+    db = studio.db
+    i = db.submit("demo", "s", "u", "author", {})[0]
+    assert db.remaining("u") == 4
+    frame = dict(id="1", n="night", negative="text", ratio=1, characters=[])
+    db.update(i, plan=dump(dict(pages=[dict(panels=[frame])], cover=frame | dict(id="cover"))))
+    db.set(n_paused=failure == "paused")
+    studio.backend.key = Mock(return_value="" if failure == "unconfigured" else "test")
+    studio.tell = Mock()
+    with (
+        patch("newGeYi.comics.drawing.Comfy.request") as local,
+        patch("newGeYi.comics.backend.requests.post") as send,
         patch("newGeYi.comics.backend.time.sleep"),
     ):
-        assert [bk.draw(1, DEFAULT, tmp_path / "a.png", f, 1, [])[1] for _ in range(3)] == ["C", "N", "C"]
-        assert fallback.call_count == 1
+        if failure == "timeout":
+            send.side_effect = TimeoutError()
+        else:
+            send.return_value = SimpleNamespace(
+                status_code=402 if failure == "balance" else 503, headers={}, content=b""
+            )
+        studio.work()
+        studio.work()
+        local.assert_not_called()
+        assert send.call_count == {"paused": 0, "unconfigured": 0, "unavailable": 3}.get(failure, 1)
+    assert db.get(i)["status"] == "failed" and db.remaining("u") == 5
+    assert db.get(i)["charged"] == 0
+    studio.tell.assert_called_once()
+
+
+def test_panel_disallows_local_render(studio):
+    data = handle(studio, {}, False)
+    assert not {"c_url", "n_first", "lora", "workflow"}.intersection(data["options"])
+    for op in [dict(op="test_c"), dict(op="save", patch={"n_first": False})]:
+        with pytest.raises((Refused, ValueError)):
+            handle(studio, op | dict(revision=data["revision"]), True)
+    new = handle(
+        studio,
+        dict(op="save", revision=data["revision"], patch={"pixels": 832, "refine": 2}),
+        True,
+    )
+    assert new["options"]["pixels"] == 832 and new["options"]["refine"] == 2
+
+
+def test_director_uses_n_for_storyboard_and_review(studio):
+    cfg = studio.db.config()
+    request = studio.director.request = Mock()
+    job = dict(scope="s", mode="日常", pages=1, kind="投稿")
+    studio.director.plan(job, cfg, {}, {}, {}, [])
+    assert request.call_args.args[4]["model"] == cfg["n_model"]
+    assert 5 in request.call_args.args[2] and 4 not in request.call_args.args[2]
+    frame = dict(id="1", scene="snow", characters=[], dialogue=[], n="snowing", c="legacy")
+    studio.director.check(job, cfg, [frame], [], {})
+    check = request.call_args.args[4]["review"][0]
+    assert check["n"] == "snowing" and "c" not in check
 
 
 def test_admin(studio):
@@ -457,3 +600,39 @@ def test_backup_restore_and_daily_migration(studio, tmp_path):
     assert not store.day_messages(message("").session.as_text(), today.date().isoformat())
     DailyReportStore(path)
     assert len(list((tmp_path / "daily_reports").glob("*.before-1730-*"))) == 1
+
+
+@pytest.mark.parametrize("failures", [2, 21])
+def test_install_retries_transient_handle_and_restores_original(tmp_path, failures):
+    from pathlib import Path
+    from newGeYi.tools import comic_install
+
+    live, ready, original = [tmp_path / name for name in ("app", "ready", "original")]
+    for folder, text in ((live, "old"), (ready, "new")):
+        folder.mkdir()
+        (folder / "version").write_text(text)
+    rename = Path.rename
+    attempts = []
+
+    def interrupted(src, dst):
+        if src == ready:
+            attempts.append(1)
+            if len(attempts) <= failures:
+                error = PermissionError("test lock")
+                error.winerror = 5
+                raise error
+        return rename(src, dst)
+
+    with patch.object(Path, "rename", interrupted), patch.object(comic_install.time, "sleep") as sleep:
+        if failures == 21:
+            with pytest.raises(PermissionError):
+                comic_install.switch_offline(live, ready, original)
+            assert not original.exists() and (ready / "version").read_text() == "new"
+            assert (live / "version").read_text() == "old"
+        else:
+            comic_install.switch_offline(live, ready, original)
+            assert (live / "version").read_text() == "new"
+            assert (original / "version").read_text() == "old"
+            with pytest.raises(FileExistsError):
+                comic_install.rename_offline(live, original)
+        assert sleep.call_count == min(failures, 20)

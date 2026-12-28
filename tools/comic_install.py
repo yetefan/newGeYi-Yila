@@ -121,6 +121,29 @@ def validate(host, package, expected):
     return app, state, files
 
 
+def rename_offline(src, dst):
+    """Wait briefly for transient Windows handles. Never replace an existing target."""
+    for attempt in range(21):
+        if os.path.lexists(dst):
+            raise FileExistsError(dst)
+        try:
+            src.rename(dst)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 20:
+                raise
+            time.sleep(0.5)
+
+
+def switch_offline(app, ready, original):
+    rename_offline(app, original)
+    try:
+        rename_offline(ready, app)
+    except BaseException:
+        rename_offline(original, app)
+        raise
+
+
 def install(host, package, expected, offline=False):
     app, state, files = validate(host, package, expected)
     if not offline:
@@ -159,14 +182,11 @@ def install(host, package, expected, offline=False):
         dest.write_bytes(raw)
         if sha(dest.read_bytes()) != sha(raw):
             raise OSError("staging verification")
-    original = recovery / "original"
+    # Verify the completed candidate can move before taking the live name away.
+    ready = recovery / "ready"
+    rename_offline(stage, ready)
     check_idle(state)
-    app.rename(original)
-    try:
-        stage.rename(app)
-    except BaseException:
-        original.rename(app)
-        raise
+    switch_offline(app, ready, recovery / "original")
     return "installed offline. recovery: " + str(recovery)
 
 

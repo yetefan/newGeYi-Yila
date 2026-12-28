@@ -18,7 +18,10 @@ def panels(plan):
 
 
 def eta(count):
-    return f"{count * 1.5:g} 分钟"
+    minutes, seconds = divmod(max(0, count) * 45, 60)
+    if not minutes:
+        return f"{seconds} 秒"
+    return f"{minutes} 分钟" + (f" {seconds} 秒" if seconds else "")
 
 
 class Production:

@@ -355,7 +355,7 @@ function acceptLogs(d){const items=Array.isArray(d)?d:arr(d?.items);const seen=n
 function loadLogs(){return task('logs','logs-status','logs',{since:logsSince,limit:100},acceptLogs);}
 $('logs-level').addEventListener('change',renderLogs);$('logs-follow').addEventListener('change',()=>{updatePoll();if($('logs-follow').checked)renderLogs();});$('logs-clear').addEventListener('click',()=>{logsRows=[];renderLogs();toast('当前视图已清空，宿主日志保持原样。');});
 let comicView=0, comicOffset=0, comicPrompt=0, comicState, comicBusy=false;
-const comicNav=['总览','创作队列','作品','人物','C 绘图','N 备用','AI 配置','系统设置'];
+const comicNav=['总览','创作队列','作品','人物','N 绘图','AI 配置','系统设置'];
 async function loadComics(){
  try{
    const data=await request('comic_read',{offset:comicOffset});
@@ -418,7 +418,7 @@ function renderComics(d){
   const id=j.id;
   badgeText(card,d.status[j.status]);
   add(card,'strong','', '  #'+String(id).padStart(3,'0')+'   '+(j.title||'正在规划'));
-  note(card,j.kind+'   ·   '+(j.total?j.done+' / '+j.total+' 格   ·   预计剩余 '+Math.max(0,j.total-j.done)*1.5+' 分钟':'待分镜')+(j.priority===100?'   ·   已置顶':''));
+  note(card,j.kind+'   ·   '+(j.total?j.done+' / '+j.total+' 格   ·   预计剩余 '+j.eta:'待分镜')+(j.priority===100?'   ·   已置顶':''));
   if(comicView===1){
     const row=actions(card);
     if(['queued','drawing','planning','paused'].includes(j.status)){
@@ -430,7 +430,7 @@ function renderComics(d){
  if(comicView===0){
    const top=box('今日制作');
    metrics(top,[['制作与待发',d.queue.length],['已出版',d.books],['人物档案',d.profiles],['本期 N 请求',d.stats.calls]]);
-   note(top,'北京时间   '+d.period+' 18:00 起   ·   C 优先，有限重试失败后才调用 N');
+   note(top,'北京时间   '+d.period+' 18:00 起   ·   '+(c.n_paused?'N 已暂停':!d.configured?'N 未配置':'仅使用 N 绘图'));
    let grid=form(root),a=box('创作进度',grid),b=box('每日连载',grid);
    d.queue.slice(0,3).forEach(j=>lineup(a,j));if(!d.queue.length)note(a,'暂时没有创作任务。');
    for(const [time,text] of [['17:00','选取群聊片段，开始画漫画'],['17:30','整理日报与四榜'],['18:00','发布日报，更新投稿与提醒周期']]){
@@ -482,28 +482,22 @@ function renderComics(d){
    if(comicOffset)button(page,'上一页',()=>{comicOffset-=20;return loadComics();});
    if(items.length===20)button(page,'下一页',()=>{comicOffset+=20;return loadComics();});
  }else if(comicView===4){
-   const a=box('ComfyUI   /   '+c.workflow);
-   note(a,'独立工作流   ·   参考图分区、局部遮罩、逐格审稿。仅连接本机回环或反向隧道。');
-   const patch=fields(a,[['c_url','回环地址'],['model','基础模型'],['lora','画风 LoRA'],['weight','画风权重'],['steps','采样步数'],['cfg','CFG'],['pixels','基准边长'],['refine','每格重绘次数'],['highres','高清二次采样']]);
-   const row=actions(a);
-   write(row,'保存参数',()=>({op:'save',patch:patch()}),'primary');
-   write(row,'测试 C 出图',()=>({op:'test_c'}),'','使用已保存参数生成一张本地测试图。');diag(a);
- }else if(comicView===5){
-   const a=box('备用绘图   /   '+(c.n_paused?'已暂停':'按需接管')),s=d.stats;
+   const a=box('N 绘图   /   '+(c.n_paused?'已暂停':!d.configured?'未配置':'唯一绘图渠道')),s=d.stats;
    metrics(a,[['请求',s.calls],['成功',s.ok],['失败',s.calls-s.ok-s.pending],['已知费用',s.cost??'未知']]);
    note(a,c.n_url+'   ·   '+c.n_model+'   ·   '+c.sampler+'   ·   Effort High');
    const secret=field(a,'更换密钥（留空保留）','', 'password');secret.placeholder=d.configured?'••••••••':'未配置';
-   const patch=fields(a,[['n_steps','步数'],['scale','Scale'],['threshold','每期提醒阈值'],['n_paused','暂停备用绘图']]);
-   note(a,'提醒不会中断绘图。测试请求也计入本期用量。');
+   const patch=fields(a,[['pixels','基准边长'],['refine','每格重绘次数'],['n_paused','暂停 N 绘图'],['n_steps','步数'],['scale','Scale'],['threshold','每期提醒阈值']]);
+   note(a,'参考图、分镜和封面只使用 N。接口暂停或不可用时，任务失败并退还已扣的投稿次数。');
+   note(a,'N 按请求消耗接口额度，提醒阈值不会停止绘图。测试请求也计入本期用量。');
    const row=actions(a);write(row,'保存参数',()=>({op:'save',patch:patch(),secret:secret.value}),'primary');
-   write(row,'测试 N 出图',()=>({op:'test_n'}),'','将直接调用备用接口一次，可能产生费用。成功后解除暂停。');diag(a);
- }else if(comicView===6){
+   write(row,'测试 N 出图',()=>({op:'test_n'}),'','将直接调用 N 接口一次，可能产生费用。成功后解除暂停。');diag(a);
+ }else if(comicView===5){
    let a=box('主创与视觉模型');
    note(a,'按优先顺序填写渠道名称，用英文逗号分隔。留空沿用模型池顺序。视觉审核只使用支持图片输入的模型。');
    note(a,'可用渠道   '+d.models.join('、'));
    let patch=fields(a,[['writer','主创优先渠道'],['vision','视觉优先渠道']]);
    let b=box('制作提示词'),tabs=actions(b);
-   d.prompts.forEach((p,i)=>button(tabs,p.name.slice(3),()=>{comicPrompt=i;renderComics(d);},comicPrompt===i?'primary':''));
+   d.prompts.forEach((p,i)=>i!==4&&button(tabs,p.name.slice(3),()=>{comicPrompt=i;renderComics(d);},comicPrompt===i?'primary':''));
    const area=field(b,d.prompts[comicPrompt].name,d.prompts[comicPrompt].text,'area');
    const row=actions(b);
    write(row,'保存配置',()=>({op:'save',patch:{...patch(),['p'+comicPrompt]:area.value}}),'primary');

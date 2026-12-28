@@ -524,42 +524,59 @@ class Studio(Production, MediaSender):
             except Exception as exc:
                 self.db.update(j["id"], status="uncertain")
                 self.db.fault(j["id"], "send " + type(exc).__name__)
+            else:
+                # The book is already published. A failed ping must never requeue it.
+                self.notify_author(j)
         return 2
+
+    def notify_author(self, j):
+        _, _, _, kind, _, target = j["scope"].split(":")
+        if (kind != "group" or j["kind"] not in ("投稿", "续作", "重制")
+                or j["error"] == "reprint" or not re.fullmatch(r"[1-9][0-9]*", j["user"] or "")):
+            return
+        # A mention inside a forwarded node is only part of the chat history.
+        message = [
+            {"type": "at", "data": {"qq": j["user"]}},
+            {"type": "text", "data": {"text": f" 你的漫画 #{j['id']:03d} 已出刊，点开上面的消息就能看啦。"}},
+        ]
+        try:
+            data = self.llbot("send_group_msg", {"group_id": int(target), "message": message}, 15)
+            self.save_receipt(j, data)
+        except Exception as exc:
+            self.db.fault(j["id"], "notice " + type(exc).__name__)
+
+    def save_receipt(self, j, data, sent=None):
+        mid = data.get("message_id") if isinstance(data, dict) else None
+        if not mid or mid == "0":
+            raise TimeoutError("no receipt")
+        with self.db.tx() as c:
+            c.execute("INSERT OR REPLACE INTO receipts VALUES(?,?,?)", (j["scope"], str(mid), j["id"]))
+            if sent is not None:
+                c.execute("UPDATE jobs SET sent=? WHERE id=?", (sent, j["id"]))
 
     def send_book(self, j, record=False):
         bot, _, _, kind, _, target = j["scope"].split(":")
         info = (self.r.proc.Proc_data["bot_info_dict"])[bot]
         paths = sorted((self.db.folder(j["id"]) / "pages").glob("*.png"))
-        if len(paths) != j["pages"] + 1:
+        if len(paths) != j["pages"] + 1 or any(
+            p.name != f"{i:03d}.png" or not p.is_file() or not p.stat().st_size for i, p in enumerate(paths)
+        ):
             raise OSError("incomplete")
+        # An older release may have acknowledged the first eight pages already.
         cursor = j["sent"] if record else 0
-        while cursor < len(paths):
-            chunk = paths[cursor : cursor + 8]
-            recipient = {"group_id" if kind == "group" else "user_id": int(target)}
-            nodes = [
-                dict(
-                    type="node",
-                    data=dict(
-                        name="伊菈漫画社",
-                        uin=str(info.id),
-                        content=[dict(type="image", data=dict(file=p.resolve().as_uri()))],
-                    ),
-                )
-                for p in chunk
-            ]
-            try:
-                data = self.llbot("send_" + kind + "_forward_msg", dict(recipient, messages=nodes), 120)
-            except UploadRejected:
-                data = self.llbot(
-                    "send_" + kind + "_msg",
-                    dict(recipient, message=[n["data"]["content"][0] for n in nodes]),
-                    120,
-                )
-            mid = (data or {}).get("message_id")
-            if not mid:
-                raise TimeoutError("no receipt")
-            cursor += len(chunk)
-            with self.db.tx() as c:
-                c.execute("INSERT OR REPLACE INTO receipts VALUES(?,?,?)", (j["scope"], str(mid), j["id"]))
-                if record:
-                    c.execute("UPDATE jobs SET sent=? WHERE id=?", (cursor, j["id"]))
+        if cursor == len(paths):
+            return
+        if not 0 <= cursor < len(paths):
+            raise OSError("invalid delivery cursor")
+        recipient = {"group_id" if kind == "group" else "user_id": int(target)}
+        images = [dict(type="image", data=dict(file=p.resolve().as_uri())) for p in paths[cursor:]]
+        nodes = [
+            dict(type="node", data=dict(name="伊菈漫画社", uin=str(info.id), content=[image]))
+            for image in images
+        ]
+        try:
+            data = self.llbot("send_" + kind + "_forward_msg", dict(recipient, messages=nodes), 120)
+        except UploadRejected:
+            # Same single multi-image message as the press. Never retry on ambiguous delivery.
+            data = self.llbot("send_" + kind + "_msg", dict(recipient, message=images), 120)
+        self.save_receipt(j, data, len(paths) if record else None)

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import requests
 
-from .drawing import Comfy, DEFAULT, n_body, unpack, save_image, shape
+from .drawing import DEFAULT, n_body, unpack, save_image, shape
 
 
 def retry_wait(value, attempt):
@@ -81,14 +81,14 @@ class Backend:
                     for t in ("余额不足".encode(), b"insufficient balance", b"insufficient credits")
                 ):
                     self.db.set(n_paused=True)
-                    self.alert("漫画社备用绘图已暂停，请核对鉴权与余额。")
+                    self.alert("漫画社 N 绘图已暂停，请核对鉴权与余额。")
                 elif r.status_code == 429 or r.status_code >= 500:
                     retry = True
                     wait = retry_wait(r.headers.get("Retry-After"), attempt)
             finally:
                 self.db.end_n(ident, code, cost)
                 if alert:
-                    self.alert(f"漫画社本期备用绘图已请求 {count} 次，仍会继续使用。")
+                    self.alert(f"漫画社本期 N 绘图已请求 {count} 次，仍会继续使用。")
             if not retry or attempt + 1 == tries:
                 raise RuntimeError("N " + code)
             time.sleep(wait)
@@ -98,27 +98,7 @@ class Backend:
         size = shape(ratio, cfg["pixels"])
         start = time.monotonic()
         tags = ", ".join(x[0] for x in people)
-        for attempt in range(2):
-            try:
-                digest = Comfy(cfg).render(
-                    dest, seed, frame["c"] + ", " + tags, frame["negative"], size, people, repair
-                )
-                backend = "C"
-                break
-            except Exception as exc:
-                self.db.fault(j, "C " + type(exc).__name__)
-                if not attempt:
-                    if isinstance(exc, RuntimeError):
-                        try:
-                            # Only release idle allocations after an execution failure.
-                            c = Comfy(cfg)
-                            queue = c.request("queue").json()
-                            if not queue["queue_running"] and not queue["queue_pending"]:
-                                c.request("free", json={"unload_models": True, "free_memory": True})
-                        except Exception:
-                            pass
-                    time.sleep(2)
-        else:
-            digest = self.n(cfg, dest, seed, frame["n"] + ", " + tags, frame["negative"], size)
-            backend = "N"
-        return seed, backend, digest, round(time.monotonic() - start, 2)
+        # Always use N, including for jobs restored with legacy options.
+        prompt = ", ".join(part for part in (frame["n"], tags) if part)
+        digest = self.n(cfg, dest, seed, prompt, frame["negative"], size)
+        return seed, "N", digest, round(time.monotonic() - start, 2)
