@@ -7,7 +7,7 @@ import random
 import shutil
 import threading
 import time
-from .director import Director, match_solo_traits, yila_profile
+from .director import Director, actor_checks, match_solo_traits, yila_profile
 from .backend import Backend
 from .ledger import Ledger, dump
 from .layout import render
@@ -17,20 +17,23 @@ def panels(plan):
     return [f for p in plan["pages"] for f in p["panels"]] + [plan["cover"]]
 
 
-def current_review(row, cfg):
-    if not row.get("review"):
+def current_review(row, cfg, characters=()):
+    if not row.get("review") or row.get("backend") == "actor_pending":
         return {}
     result = json.loads(row["review"])
     # A resumed pre-upgrade frame only has prose in hint. Review the image before
     # spending its next authorized revision, never use that prose as conditioning.
-    if result["result"] in ("local", "redraw") and not (result.get("positive") and result.get("negative")):
-        if row["version"] < cfg.get("rework", {}).get(row["pid"], cfg["refine"]):
+    if result["result"] in ("local", "redraw"):
+        has_edit = result.get("actor_checks") or (result.get("positive") and result.get("negative"))
+        legacy_group = len(characters) > 1 and not result.get("checked_cast") and not result.get("actor_checks")
+        if (not has_edit or legacy_group) and row["version"] < cfg.get("rework", {}).get(row["pid"], cfg["refine"]):
             return {}
     return result
 
 
 BASE_PANEL_SECONDS = 60
 ESTIMATED_PANEL_SECONDS = round(BASE_PANEL_SECONDS * 1.5)
+MAX_SEED = 2**32 - 2
 
 
 def eta(count):
@@ -268,14 +271,80 @@ class Production:
         plan["refs"][alias] = rel
         self.db.update(j["id"], plan=dump(plan))
 
+    def paint_actor(self, j, cfg, plan, frame, last, version):
+        """One masked draw per worker step. Only a complete round becomes a frame."""
+        i, pid = j["id"], frame["id"]
+        pending = last.get("backend") == "actor_pending"
+        previous = self.db.one(
+            "SELECT * FROM frames WHERE job=? AND pid=? AND version=?", i, pid, version - 1
+        ) if pending else last
+        verdict = json.loads(previous["review"])
+        checks = actor_checks(verdict["actor_checks"], frame["characters"])
+        edits = [row for row in checks if row["result"] == "local"]
+        progress = json.loads(last["review"]) if pending else {
+            "index": 0, "source": previous["checksum"], "inflight": False
+        }
+        index = progress["index"]
+        edit = edits[index]
+        seed = last["seed"] if pending else random.randint(1, MAX_SEED)
+        dest = self.path(i, pid, version)
+
+        def stage(n):
+            return dest.with_suffix(f".part-actor-{n}")
+
+        source = stage(index) if index else self.path(i, pid, version - 1)
+        if hashlib.sha256(source.read_bytes()).hexdigest() != progress["source"]:
+            raise ValueError("actor repair source changed")
+        final = index + 1 == len(edits)
+        target = dest if final else stage(index + 1)
+        elapsed = last["elapsed"] if pending else 0
+        if progress["inflight"]:
+            # Comfy saves via atomic rename. Never resubmit an unconfirmed request.
+            if not target.is_file():
+                raise RuntimeError("unconfirmed actor draw")
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        else:
+            if target.exists():
+                raise ValueError("unexpected actor repair output")
+            progress["inflight"] = True
+            with self.db.tx() as c:
+                if pending:
+                    c.execute("UPDATE frames SET review=? WHERE job=? AND pid=? AND version=?",
+                              (dump(progress), i, pid, version))
+                else:
+                    c.execute("INSERT INTO frames VALUES(?,?,?,'actor_pending','',0,?,?)",
+                              (i, pid, seed, dump(progress), version))
+            positive = edit["positive"]
+            if edit["actor"] == "Y":
+                positive = match_solo_traits(positive, plan["cast"]["Y"]["prompt"])
+            local = dict(id=pid, c=positive, negative=edit["negative"], characters=[edit["actor"]])
+            guards = [row["region"] for row in checks if row["result"] == "pass"]
+            guards.extend(row["region"] for row in edits[:index])
+            part_seed = (seed - 1 + index) % MAX_SEED + 1
+            _, _, digest, duration = self.backend.draw(
+                i, cfg, target, local, frame["ratio"], [], (source, edit["region"], guards), part_seed
+            )
+            elapsed += duration
+        if not digest or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            raise ValueError("actor repair output changed")
+        checkpoint = "" if final else dump(dict(index=index + 1, source=digest, inflight=False))
+        with self.db.tx() as c:
+            c.execute("""UPDATE frames SET backend=?,checksum=?,elapsed=?,review=?
+                         WHERE job=? AND pid=? AND version=?""",
+                      ("C" if final else "actor_pending", digest if final else "", elapsed, checkpoint,
+                       i, pid, version))
+
     def paint(self, j, cfg, plan, f, last):
         i, pid = j["id"], f["id"]
         version = last["version"] + 1 if last and last["checksum"] else last.get("version", 0)
         limit = cfg.get("rework", {}).get(pid, cfg["refine"])
         if version > limit:
             raise ReviewExhausted(pid, limit)
+        if last and (last.get("backend") == "actor_pending" or
+                     (last["checksum"] and json.loads(last["review"]).get("actor_checks"))):
+            return self.paint_actor(j, cfg, plan, f, last, version)
         dest = self.path(i, pid, version)
-        seed = random.randint(1, 4294967294)
+        seed = random.randint(1, MAX_SEED)
         people = [(plan["cast"][k]["prompt"], self.db.home.parent / plan["refs"][k]) for k in f["characters"]]
         repair = None
         if last and not last["checksum"]:
@@ -350,7 +419,7 @@ class Production:
         for f in frames:
             pid = f["id"]
             row = self.latest(i, pid)
-            result = current_review(row, cfg)
+            result = current_review(row, cfg, f["characters"])
             if not row or not row["checksum"] or (result and result["result"] != "pass"):
                 if batch and (len(batch) >= 4 or pid == "cover" or row):
                     break

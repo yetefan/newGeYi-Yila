@@ -818,6 +818,132 @@ def test_legacy_group_separates_prop_bans_without_guessing():
     assert old == people
 
 
+def group_verdict():
+    return dict(id="1", result="local", reason="两个人的道具错了", avoid=[], actor_checks=[
+        dict(actor="F2", result="local", region=[0.6, 0.1, 0.95, 0.8], instruction="握扫帚",
+             positive="fingers wrapped around a broom handle", negative="ruler"),
+        dict(actor="A", result="pass", region=[0.3, 0.1, 0.7, 0.9]),
+        dict(actor="F1", result="local", region=[0.05, 0.1, 0.4, 0.8], instruction="换成木尺",
+             positive="a hand holding a flat ruler", negative="broom"),
+    ])
+
+
+@pytest.mark.parametrize("bad", [
+    {"actor": "F3"}, {"actor": "A"}, {"result": "redraw"}, {"region": [0, 0, 1, 1]},
+    {"region": [0.2, 0.3, 0.82, 0.7]}, {"region": [0.42, 0.1, 0.58, 0.7]},
+    {"positive": "remove the ruler"}, {"negative": "broom handle"}, {"instruction": ""},
+])
+def test_actor_repairs_reject_unsafe_edits(bad):
+    item = group_verdict()
+    item["actor_checks"][0].update(bad)
+    with pytest.raises(ValueError):
+        review(dict(items=[item]), {"1": ["F1", "A", "F2"]})
+
+
+def test_empty_actor_checks_cannot_fall_back_to_unprotected_repair():
+    item = ruler_review("local") | dict(id="1", actor_checks=[])
+    with pytest.raises(ValueError, match="逐人审稿"):
+        review(dict(items=[item]), {"1": ["F1", "A", "F2"]})
+
+
+@pytest.mark.parametrize("interrupt", ["never", "before_save", "after_save"])
+def test_group_repair_uses_masks_and_resumes_before_full_review(studio, tmp_path, interrupt):
+    import hashlib
+    import io
+    import json
+    from newGeYi.comics.drawing import graph, save_image
+    from newGeYi.comics.ledger import dump
+
+    chars = ["F1", "A", "F2"]
+    db = studio.db
+    job = db.submit("per-role", "s", "u", "author", {})[0]
+    original = studio.path(job, "1", 0)
+    original.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (200, 200), "white").save(original)
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    frame = dict(id="1", characters=chars, ratio=1, dialogue=[], scene="三个人", c="courtyard",
+                 negative="old ban", poses=[["right", "hold", "full"]] * 3)
+    plan = dict(pages=[dict(panels=[frame])], cover=frame | dict(id="cover"),
+                refs={key: str(original.relative_to(tmp_path)) for key in chars},
+                cast={key: dict(prompt="dark hair") for key in chars})
+    db.update(job, plan=dump(plan), pages=1, total=1)
+    with db.tx() as c:
+        c.execute("INSERT INTO frames VALUES(?,?,?,?,?,?,?,0)", (job, "1", 1, "C", digest, 1, ""))
+    chat = studio.r.gateway.chat
+    chat.side_effect = [
+        SimpleNamespace(ok=True, text=dump(dict(items=[group_verdict()]))),
+        SimpleNamespace(ok=True, text=dump(dict(items=[dict(id="1", result="pass", reason="正确", avoid=[])]))),
+    ]
+    studio.step(db.get(job))
+    assert chat.call_count == 1 and "actor_checks" in chat.call_args.args[0].messages[0]["content"]
+    assert [r["actor"] for r in json.loads(studio.latest(job, "1")["review"])["actor_checks"]] == chars
+    draws = []
+
+    def local(dest, seed, prompt, negative, size, people, repair, poses=()):
+        assert not people and not poses and "courtyard" not in prompt
+        assert (prompt, negative) == [
+            ("a hand holding a flat ruler", "broom"), ("fingers wrapped around a broom handle", "ruler")
+        ][len(draws)]
+        if draws:
+            with Image.open(repair[0]) as src:
+                assert src.getpixel((40, 100)) == (255, 0, 0)
+        nodes = graph(DEFAULT, seed, prompt, negative, (200, 200), repair=("previous.png", *repair[1:]))
+        assert any(n["inputs"].get("operation") == "subtract" for n in nodes.values())
+        raw = io.BytesIO()
+        Image.new("RGB", (200, 200), "blue" if draws else "red").save(raw, "PNG")
+        draws.append(seed)
+        if interrupt == "before_save" and len(draws) == 1:
+            raise RuntimeError("interrupted")
+        digest = save_image(raw.getvalue(), dest, repair)
+        if interrupt == "after_save" and len(draws) == 1:
+            raise RuntimeError("interrupted")
+        return digest
+
+    with patch("newGeYi.comics.drawing.Comfy.render", side_effect=local):
+        if interrupt != "never":
+            with pytest.raises(RuntimeError, match="interrupted"):
+                studio.step(db.get(job))
+            studio = Studio(studio.r, tmp_path)
+            if interrupt == "before_save":
+                with pytest.raises(RuntimeError, match="unconfirmed actor draw"):
+                    studio.step(db.get(job))
+                assert len(draws) == 1 and not studio.latest(job, "1")["checksum"]
+                return
+        studio.step(db.get(job))
+        partial = studio.latest(job, "1")
+        assert partial["version"] == 1 and not partial["checksum"]
+        assert not studio.path(job, "1", 1).exists() and len(draws) == 1 and chat.call_count == 1
+        resumed = Studio(studio.r, tmp_path)
+        resumed.step(db.get(job))
+        assert len(set(draws)) == 2 and chat.call_count == 1
+    final = resumed.latest(job, "1")
+    assert final["version"] == 1 and final["checksum"] and not final["review"]
+    assert db.get(job)["status"] == "drawing" and db.get(job)["charged"] == 1
+    assert hashlib.sha256(original.read_bytes()).hexdigest() == digest
+    with Image.open(studio.path(job, "1", 1)) as repaired:
+        assert repaired.getpixel((40, 100)) == (255, 0, 0)
+        assert repaired.getpixel((160, 100)) == (0, 0, 255)
+        for box in [(60, 20, 140, 180), (0, 0, 200, 20), (0, 160, 200, 200),
+                    (0, 0, 10, 200), (190, 0, 200, 200)]:
+            assert repaired.crop(box).getextrema() == ((255, 255),) * 3
+    resumed.step(db.get(job))
+    assert chat.call_count == 2 and json.loads(resumed.latest(job, "1")["review"])["result"] == "pass"
+    assert db.get(job)["sent"] == 0
+
+
+def test_legacy_group_rechecked_only_when_revision_is_available():
+    from newGeYi.comics.ledger import dump
+    from newGeYi.comics.production import current_review
+    chars = ["F1", "A", "F2"]
+    old = ruler_review("redraw") | dict(id="1")
+    row = dict(pid="1", version=1, review=dump(old))
+    assert current_review(row, {"refine": 1}, chars) == old
+    cfg = {"refine": 1, "rework": {"1": 2}}
+    assert current_review(row, cfg, chars) == {}
+    new = review(dict(items=[old]), {"1": chars})["1"]
+    assert current_review(row | dict(review=dump(new)), cfg, chars) == new
+
+
 def test_admin(studio):
     data = handle(studio, {}, False)
     patch = dict(op="save", revision=data["revision"], patch={"threshold": 60, "p2": "新提示"})

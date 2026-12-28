@@ -31,8 +31,14 @@ Y 仅在剧情需要时登场。Y 的形象以 characters.Y 为准，不能沿�
 REVIEW = """图片顺序为 context 中标注的前格和各自的角色参考图，之后按 review 的顺序提供待审分镜。每格人物按画面从左至右对应 characters。仅检查该格出场人物，不要将别人的服饰或发色用于 Y。仅返回 JSON {"items":[{"id":"对应分镜编号","result":"pass 或 local 或 redraw 或 unclear",
 "reason":"观察结果及判定原因","instruction":"中文修复要求","positive":"英文正向画面描述","negative":"英文负向标签","region":[0.2,0.2,0.6,0.6],"avoid":[[0.2,0.2,0.7,0.6]],
 "bubbles":[{"at":[0.2,0.1],"to":[0.5,0.5]}]}]}。只列待审图片，每张一项，避免框含脸、关键物体与动作。可选 color 为同场景色偏校正 RGB 三个整数，-6 至 6，默认全零，勿改变叙事性光线。
-坐标为左上原点归一化的左上右下。local 必须给出仅包住问题区域的 region，不得用整幅图。不影响阅读、身份辨认和关键动作的微小饰品、皱褶、色差及背景细节差异允许 pass。可圈定的乱码、手部或小道具错误优先 local。身份错误、关键动作缺失、重复人物、场景分裂才用 redraw。禁止用 pass 掩盖严重问题。bubbles 按对白顺序，at 为气泡中心，to 为说话者。
-每格都给出 reason。pass 和 unclear 可省略修复字段。local 和 redraw 必须在同一项中同时给出非空 instruction、positive、negative，禁止合并成 hint。
+坐标为左上原点归一化的左上右下。local 的每个修复框必须仅包住问题区域，不得用整幅图。不影响阅读、身份辨认和关键动作的微小饰品、皱褶、色差及背景细节差异允许 pass。能圈定的错误优先 local。严重身份或构图错误、人物缺失或重复、场景分裂、动作无法局部修正才用 redraw。禁止用 pass 掩盖严重问题。bubbles 按对白顺序，at 为气泡中心，to 为说话者。
+每格都给出 reason。pass 和 unclear 可省略修复字段。每个修复对象都要同时给出非空 instruction、positive、negative，禁止合并成 hint。
+多人格逐人对照外貌、左右位置、各自的手势、持物归属及手与道具的接触。整体构图正确时，即使多人拿错东西也优先按人物分别修：
+本格 result 设为 local，另给 actor_checks 列表，characters 中每人恰好一项，包括正确的人。此时整格省略 region、instruction、positive、negative。
+正确的人填 {"actor":"本格代号","result":"pass","region":[左,上,右,下]}，框住需要保留的人和道具。
+出错的人填 {"actor":"本格代号","result":"local","region":[左,上,右,下],"instruction":"中文修改要求","positive":"框内完成后的英文画面","negative":"框内英文排除词"}。
+圈住错误道具、手、接触点和新物件需要的空间，保留正确的脸、衣服和邻人。各修复框互不重叠，保护框里的像素不改。多人共持一物时若无法分开，可仅用一个普通 local 框住交接处。
+单人或公共区域错误使用普通 local，直接在格上给 region 及修复词。redraw 使用格级修复词。其他结果不带 actor_checks。修完后重新检查整幅图，不能只看上次出错的人。
 instruction 说明要改什么，原因和修复要求不进入 C 绘图。positive 只用英文描述修好后可见的内容，不能出现待删除的物件或 remove、fix、without 等修改或否定指令。local 只写框内的目标画面。redraw 写完整替代镜头，保留关键动作、角色、服装和共享环境。
 negative 用逗号分隔的英文标签，列出本格应排除的具体物件、瑕疵并保留原负向中仍适用的限制。沿用人物描述中错误物件的英文原名，勿排除目标内容。正负两栏将完整替换原词。"""
 
@@ -255,6 +261,42 @@ def actor_cues(value, chars, shared_negative):
     return result
 
 
+def repair_text(item):
+    positive = text(item.get("positive"), 2800)
+    negative = text(item.get("negative"), 2800)
+    require(all(re.search("[a-zA-Z]", s) and not re.search(r"[\u4e00-\u9fff]", s)
+                for s in (positive, negative)), "修订需要英文正负提示词")
+    check_positive(positive)
+    require(not conflicts(positive, excluded_tags(negative)), "正负提示词冲突")
+    return dict(instruction=text(item.get("instruction")), positive=positive, negative=negative)
+
+
+def actor_checks(items, chars):
+    require(isinstance(items, list) and 2 <= len(chars) == len(items) <= 4, "逐人审稿须列齐本格角色")
+    checked = {}
+    edits = []
+    for item in items:
+        key, status = item["actor"], item["result"]
+        require(key in chars and key not in checked and status in ("local", "pass"), "角色或判定不符")
+        box = coord(item["region"], 4)
+        require(box != [0, 0, 1, 1], "不能整幅修复或保护")
+        row = dict(actor=key, result=status, region=box)
+        if status == "local":
+            x, y, r, b = box
+            require(all(r <= l2 or x >= r2 or b <= t2 or y >= b2 for l2, t2, r2, b2 in edits),
+                    "人物修复框不可重叠")
+            row.update(repair_text(item))
+            edits.append(box)
+        checked[key] = row
+    require(edits, "缺少待修复人物")
+    for row in checked.values():
+        if row["result"] == "pass":
+            x, y, r, b = row["region"]
+            require(not any(x <= l2 and y <= t2 and r >= r2 and b >= b2 for l2, t2, r2, b2 in edits),
+                    "修复框被保护框完全遮挡")
+    return [checked[k] for k in chars]
+
+
 def review(o, ids):
     results = {}
     for item in o["items"]:
@@ -269,21 +311,21 @@ def review(o, ids):
             and all(type(v) == int and -6 <= v <= 6 for v in color)
         )
         region = coord(item.get("region") or [0, 0, 1, 1], 4)
-        if item["result"] == "local":
-            require(region != [0, 0, 1, 1], "局部修复需要明确范围")
+        chars = ids[pid] if isinstance(ids, dict) else []
         repair = {}
-        if item["result"] in ("local", "redraw"):
-            positive = text(item.get("positive"), 2800)
-            negative = text(item.get("negative"), 2800)
-            require(all(re.search("[a-zA-Z]", s) and not re.search(r"[\u4e00-\u9fff]", s)
-                        for s in (positive, negative)), "修订需要英文正负提示词")
-            check_positive(positive)
-            require(not conflicts(positive, excluded_tags(negative)), "正负提示词冲突")
-            repair = dict(instruction=text(item.get("instruction")), positive=positive, negative=negative)
-            if item["result"] == "redraw" and isinstance(ids, dict) and len(ids[pid]) > 1:
-                repair["actors"] = actor_cues(item.get("actors"), ids[pid], negative)
+        if "actor_checks" in item:
+            require(item["result"] == "local", "仅局部修复可分角色")
+            repair["actor_checks"] = actor_checks(item["actor_checks"], chars)
+        elif item["result"] in ("local", "redraw"):
+            if item["result"] == "local":
+                require(region != [0, 0, 1, 1], "局部修复需要明确范围")
+            repair = repair_text(item)
+            if item["result"] == "redraw" and len(chars) > 1:
+                repair["actors"] = actor_cues(item.get("actors"), chars, repair["negative"])
                 if "poses" in item:
-                    repair["poses"] = poses(item["poses"], len(ids[pid]))
+                    repair["poses"] = poses(item["poses"], len(chars))
+        if len(chars) > 1 and item["result"] in ("local", "redraw"):
+            repair["checked_cast"] = chars
         results[pid] = dict(
             color=color,
             result=item["result"],
@@ -336,7 +378,8 @@ class Director:
                         role="user",
                         content=(
                             "按系统 JSON 契约重写所有待审项，核对编号和坐标。local 和 redraw 需分别填写修复要求、英文正向和负向。"
-                            "正向只描述修好的画面，修改指令只写进 instruction。仅一人要排除的内容写在该人的 actors 负向。"
+                            "逐人 local 用 actor_checks 列齐本格人物，pass 只需保护框，local 各填修复词和不重叠的修复框。"
+                            "正向只描述修好的画面，修改指令只写进 instruction。"
                             if 6 in roles else
                             "上次结构不合规。按系统 JSON 契约重写完整对象，逐一核对页数、版型、说话者、角色和坐标。"
                             "多人镜头逐一核对 actors，勿把某个人的限制放入整格负向。"

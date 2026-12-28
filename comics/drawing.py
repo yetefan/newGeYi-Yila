@@ -11,7 +11,7 @@ import time
 import uuid
 import zipfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 import requests
 
 PREFIX = "1.0::artist:ciloranko::, 0.8::artist:sho (sho lwlw)::, 0.7::artist:baku-p::, -1::artist collaboration::, masterpiece, best quality, amazing quality, very aesthetic, absurdres, highres,"
@@ -116,6 +116,24 @@ def repair_bounds(box, size):
     return bounds
 
 
+def repair_areas(repair, size):
+    """Local edit and protected intersections, in the original image's pixel grid."""
+    x, y, r, b = repair_bounds(repair[1], size)
+    holes = []
+    for protected in repair[2] if len(repair) > 2 else ():
+        l2, t2, r2, b2 = repair_bounds(protected, size)
+        left, top, right, bottom = max(x, l2), max(y, t2), min(r, r2), min(b, b2)
+        if left < right and top < bottom:
+            holes.append((left, top, right, bottom))
+    if holes:
+        remaining = Image.new("1", (r - x, b - y), 1)
+        for left, top, right, bottom in holes:
+            remaining.paste(0, (left - x, top - y, right - x, bottom - y))
+        if not remaining.getbbox():
+            raise ValueError("entire repair is protected")
+    return (x, y, r, b), holes
+
+
 def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None, actor_negatives=()):
     w, h = size
     nodes = {}
@@ -182,11 +200,14 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None,
         latent = add("VAEEncode", pixels=photo(people[0][1], w), vae=vae)
         denoise = 0.89
     if repair:
-        name, box = repair
-        x, y, r, b = repair_bounds(box, size) if box is not None else (0, 0, w, h)
+        name, box = repair[:2]
+        (x, y, r, b), holes = repair_areas(repair, size) if box is not None else ((0, 0, w, h), [])
         bg = add("SolidMask", width=w, height=h, value=0.0)
         fg = add("SolidMask", width=r - x, height=b - y, value=1.0)
         mask = add("MaskComposite", destination=bg, source=fg, x=x, y=y, operation="add")
+        for left, top, right, bottom in holes:
+            guard = add("SolidMask", width=right - left, height=bottom - top, value=1.0)
+            mask = add("MaskComposite", destination=mask, source=guard, x=left, y=top, operation="subtract")
         latent = add(
             "SetLatentNoiseMask", samples=add("VAEEncode", pixels=photo(name, w), vae=vae), mask=mask
         )
@@ -216,6 +237,25 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None,
     return nodes
 
 
+def actor_blend(bounds, holes):
+    """Feather towards the interior only. Protected pixels always have alpha zero."""
+    x, y, r, b = bounds
+    w, h = r - x, b - y
+    mask = Image.new("L", (w, h))
+    radius = min(10, w // 8, h // 8)
+    for inset in range(radius + 1):
+        opacity = round(255 * (inset + 1) / (radius + 1))
+        mask.paste(opacity, (inset, inset, w - inset, h - inset))
+    if not holes:
+        return mask
+    protect = Image.new("L", (w, h), 255)
+    for pad in range(radius, -1, -1):
+        opacity = round(255 * pad / (radius + 1))
+        for left, top, right, bottom in holes:
+            protect.paste(opacity, (left - x - pad, top - y - pad, right - x + pad, bottom - y + pad))
+    return ImageChops.darker(mask, protect)
+
+
 def save_image(raw, dest, repair=None):
     if len(raw) > 30_000_000:
         raise ValueError("image length")
@@ -232,8 +272,9 @@ def save_image(raw, dest, repair=None):
                 if source.size != output.size:
                     raise ValueError("repair size changed")
                 original = source.convert("RGB")
-            bounds = repair_bounds(repair[1], original.size)
-            original.paste(output.crop(bounds), bounds)
+            bounds, holes = repair_areas(repair, original.size)
+            alpha = actor_blend(bounds, holes) if len(repair) > 2 else None
+            original.paste(output.crop(bounds), bounds, alpha)
             output = original
         output.save(tmp, "PNG")
         os.replace(tmp, dest)
@@ -284,7 +325,7 @@ class Comfy:
         if repair and repair[1] is not None:
             with Image.open(repair[0]) as source:
                 size = source.size  # A high-resolution original must not be downscaled.
-            repair_bounds(repair[1], size)
+            repair_areas(repair, size)
         guide = None
         if poses and not repair:
             available = self.request("object_info/ModelPatchLoader").json().get("ModelPatchLoader")
@@ -292,7 +333,7 @@ class Comfy:
                 guide = self.upload(pose_map(size, poses))
         use_portrait = len(people) == 1 and not repair and not guide
         people = [(tag, self.upload(p) if p and use_portrait else "") for tag, p in people]
-        uploaded = (self.upload(repair[0]), repair[1]) if repair else None
+        uploaded = (self.upload(repair[0]), *repair[1:]) if repair else None
         nodes = graph(self.cfg, seed, prompt, negative, size, people, uploaded, guide, actor_negatives)
         stamp, info = self._node_cache.get(self.base, (0, None))
         if not info or time.monotonic() - stamp > 300:
