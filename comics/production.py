@@ -29,8 +29,12 @@ def current_review(row, cfg):
     return result
 
 
+BASE_PANEL_SECONDS = 60
+ESTIMATED_PANEL_SECONDS = round(BASE_PANEL_SECONDS * 1.5)
+
+
 def eta(count):
-    minutes, seconds = divmod(max(0, count) * 45, 60)
+    minutes, seconds = divmod(max(0, count) * ESTIMATED_PANEL_SECONDS, 60)
     if not minutes:
         return f"{seconds} 秒"
     return f"{minutes} 分钟" + (f" {seconds} 秒" if seconds else "")

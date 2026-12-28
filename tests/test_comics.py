@@ -74,11 +74,14 @@ def test_atomic_limit_replay_and_refund(studio):
     db.submit("m", "a", "u", "a", {}, master=True, now=at(17))
     assert db.remaining("u", at(17)) == 1
     assert cycle(at(17, 59)) != cycle(at(18))
-    assert eta(0) == "0 秒"
-    assert eta(1) == "45 秒"
-    assert eta(2) == "1 分钟 30 秒"
-    assert eta(7) == "5 分钟 15 秒"
-    assert eta(24) == "18 分钟"
+
+
+def test_comic_estimate_includes_margin_once():
+    assert eta(-1) == eta(0) == "0 秒"
+    assert eta(1) == "1 分钟 30 秒"
+    assert eta(2) == "3 分钟"
+    assert eta(7) == "10 分钟 30 秒"
+    assert eta(24) == "36 分钟"
 
 
 def test_queue_estimate_matches_panel(studio):
@@ -86,7 +89,15 @@ def test_queue_estimate_matches_panel(studio):
     i = db.submit("eta", "s", "u", "author", {})[0]
     assert handle(studio, {}, False)["queue"][0]["eta"] == ""
     db.update(i, total=7, done=4)
-    assert handle(studio, {}, False)["queue"][0]["eta"] == "2 分钟 15 秒"
+    assert handle(studio, {}, False)["queue"][0]["eta"] == "4 分钟 30 秒"
+    msg = message("漫画社队列")
+    own = db.submit("eta-own", msg.session.as_text(), "v", "author", {})[0]
+    db.update(own, total=7, done=2)
+    studio.card = Mock()
+    studio.handle(msg, "漫画社队列", "")
+    body = studio.card.call_args.args[1]
+    assert "预计剩余 7 分钟 30 秒" in body
+    assert "前方 1 部，预计排队 4 分钟 30 秒" in body
 
 
 def test_threshold_once(studio):
