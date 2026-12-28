@@ -456,6 +456,111 @@ def test_generated_input_validation():
         validate(dict(pages=[]), 0, {})
 
 
+def test_yila_visual_profile_limits_role_data():
+    from newGeYi.comics.director import yila_profile, match_solo_traits
+
+    current = yila_profile("白发红瞳。白色长发及腰。不要发送此段私人背景。")
+    assert current == yila_profile("")
+    assert "私人" not in dump(current)
+    assert "white hair" in current["prompt"] and "red eyes" in current["prompt"]
+    assert "ruby pendant" in current["prompt"] and "black crown" in current["prompt"]
+    other = yila_profile("银色短发，紫色眼睛。")
+    assert "silver hair, short hair, purple eyes" in other["prompt"]
+    assert match_solo_traits("blue_hair, green eyes, blue sky", other["prompt"]) == (
+        "silver hair, purple eyes, blue sky"
+    )
+
+
+@pytest.mark.parametrize("size", [7, 10])
+def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_path, size):
+    import hashlib
+
+    db = studio.db
+    standard = tmp_path / "portraits/standard.jpg"
+    standard.parent.mkdir(exist_ok=True)
+    Image.new("RGB", (192, 192), "white").save(standard)
+    snapshot = standard.read_bytes()
+    studio.r.load_role_prompt.return_value = "白发红瞳。白色长发及腰。私人内容不可外发。"
+    studio.tell = Mock()
+    actor = dict(name="小雨", hair="蓝", eyes="绿", outfit="雨衣", features="十字架", build="匀称",
+                 prompt="blue hair, green eyes, silver cross", reference="raincoat")
+    member_ref = tmp_path / "comics/people/a.png"
+    member_ref.parent.mkdir(exist_ok=True)
+    Image.new("RGB", (192, 192), "navy").save(member_ref)
+    db.profile("10001", actor, "comics/people/a.png")
+    job = db.submit("book", "s", "10001", "小雨", {"accounts": {"A": "10001"}})[0]
+    requests = []
+    calls = []
+
+    def frame(cast, positive):
+        return dict(scene="窗边", characters=cast, dialogue=[], n=positive, negative="text")
+
+    solo = frame(["Y"], "blue hair, green eyes, blue sky")
+    group = frame(["A", "Y", "F1"], "a study, left character has blue hair, green eyes")
+    layouts = [3, 2, 2] if size == 7 else [3, 3, 4]
+    pages = []
+    from newGeYi.comics.layout import LAYOUTS
+    for layout in layouts:
+        name = next(k for k, count in LAYOUTS.items() if count == layout)
+        pages.append(dict(layout=name, panels=[solo] * LAYOUTS[name]))
+    pages[0]["panels"][0] = group
+
+    def request(cfg, scope, roles, schema, data, images, check):
+        requests.append(data)
+        if "review" not in data:
+            assert "私人" not in dump(data)
+            assert "white hair" in data["characters"]["Y"]["prompt"]
+            return check(dict(
+                title="窗边", continuity="室内", pages=pages, cover=solo,
+                cast={"A": actor, "Y": actor, "F1": actor | {"prompt": "brown hair, gold eyes"}},
+            ))
+        if "参考 Y" in data["context"]:
+            assert images[data["context"].index("参考 Y")].read_bytes() == snapshot
+            assert data["appearances"]["Y"] == identity
+        return check(dict(items=[
+            dict(id=f["id"], result="redraw" if f["id"] in ("1", "3") and not db.one(
+                "select 1 from frames where job=? and pid=? and version=1", job, f["id"]
+            ) else "pass", reason="pose", hint="fix hands", avoid=[], bubbles=[])
+            for f in data["review"]
+        ]))
+
+    def remote(cfg, dest, seed, prompt, negative, dimensions):
+        calls.append((dest.name, prompt))
+        Image.new("RGB", (192, 192), "white").save(dest)
+        return hashlib.sha256(dest.read_bytes()).hexdigest()
+
+    studio.director.request = request
+    studio.backend.n = remote
+    studio.work()
+    plan = json.loads(db.get(job)["plan"])
+    identity = plan["cast"]["Y"]["prompt"]
+    assert identity == requests[0]["characters"]["Y"]["prompt"]
+    assert plan["cast"]["A"] == actor
+    assert "blue hair" not in identity
+    assert db.get(job)["total"] == size
+    studio.r.load_role_prompt.return_value = "紫发金瞳"
+    Image.new("RGB", (192, 192), "red").save(standard)
+    with patch("newGeYi.comics.production.render") as render:
+        for _ in range(40):
+            studio.work()
+            if db.get(job)["status"] in ("failed", "ready"):
+                break
+        assert db.get(job)["status"] == "ready"
+        render.assert_called_once()
+    draws = dict(calls)
+    for version in (0, 1):
+        group_prompt = draws[f"frame-1-{version}.png"]
+        assert "left character: blue hair, green eyes, silver cross" in group_prompt
+        assert "center character: " + identity in group_prompt
+        assert "right character: brown hair, gold eyes" in group_prompt
+        single = draws[f"frame-3-{version}.png"]
+        assert identity in single and "blue hair" not in single and "green eyes" not in single
+        assert "blue sky" in single
+    assert identity in draws["frame-cover-0.png"]
+    assert "fix hands" in draws["frame-3-1.png"]
+    assert not db.profile("Y")
+
+
 def test_end_to_end_resume_repair_and_redraw(studio, tmp_path):
     import hashlib
     from newGeYi.comics.director import validate

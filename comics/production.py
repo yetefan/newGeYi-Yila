@@ -7,7 +7,7 @@ import random
 import shutil
 import threading
 import time
-from .director import Director
+from .director import Director, match_solo_traits, yila_profile
 from .backend import Backend
 from .ledger import Ledger, dump
 from .layout import render
@@ -150,23 +150,24 @@ class Production:
         known = {k: self.db.profile(uid) for k, uid in accounts.items()}
         prior = {k: v for k, v in prior.items() if k in ("title", "cast", "continuity", "pages")}
         role = self.r.load_role_prompt() if hasattr(self.r, "load_role_prompt") else ""
-        look = [
-            s
-            for s in re.split("[。\\n]", str(role))
-            if re.search("发色|眼睛|瞳色|蓝发|绿瞳|发型|发饰|外貌", s)
-            and not re.search(r"\d{5}|https?://|密钥|密码|令牌", s)
-        ]
-        src["角色约束"] = "伊菈代号 Y，蓝发绿眼。" + "。".join(look)[:500]
+        identity = yila_profile(role)
+        known["Y"] = {"detail": identity}
+        if "Y" in prior.get("cast", {}):
+            prior["cast"]["Y"] = identity
+        src["角色约束"] = "伊菈代号 Y，沿用提供的 Y 档案。"
         src.setdefault("requester", "A" if "A" in accounts else "")
         plan = self.director.plan(j, cfg, src, known, prior, sorted(folder.glob("input-*.png")))
         plan.update(accounts={}, versions={}, refs={})
         for alias, detail in plan["cast"].items():
             uid = accounts.get(alias)
             if alias == "Y":
-                bot = folder.parents[2] / "portraits" / "standard.jpg"
-                if bot.is_file():
-                    plan["refs"][alias] = "portraits/standard.jpg"
-                detail["prompt"] = "blue hair, green eyes, " + detail["prompt"]
+                plan["cast"]["Y"] = identity
+                standard = self.db.home.parent / "portraits" / "standard.jpg"
+                if standard.is_file():
+                    # Match the artwork and the cast to the same edition for later reviews.
+                    reference = folder / "standard-Y.jpg"
+                    shutil.copyfile(standard, reference)
+                    plan["refs"]["Y"] = reference.relative_to(self.db.home.parent).as_posix()
             elif uid:
                 entry = known[alias] or self.db.profile(uid, detail, auto=True)
                 plan["accounts"][alias] = uid
@@ -264,6 +265,8 @@ class Production:
             if last:
                 hint = json.loads(last["review"])
                 f = f | {k: f[k] + ", " + hint["hint"] for k in ("c", "n")}
+                if f["characters"] == ["Y"]:
+                    f["n"] = match_solo_traits(f["n"], plan["cast"]["Y"]["prompt"])
                 if hint["result"] == "local":
                     repair = (self.path(i, pid, last["version"]), hint["region"])
                 elif (

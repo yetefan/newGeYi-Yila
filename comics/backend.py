@@ -97,7 +97,15 @@ class Backend:
         seed = seed or random.SystemRandom().randint(1, 4294967294)
         size = shape(ratio, cfg["pixels"])
         start = time.monotonic()
-        tags = ", ".join(x[0] for x in people)
+        if "Y" in frame.get("characters", ()) and len(people) > 1:
+            positions = {
+                2: ("left", "right"),
+                3: ("left", "center", "right"),
+                4: ("left", "center-left", "center-right", "right"),
+            }[len(people)]
+            tags = ". ".join(f"{pos} character: {person[0]}" for pos, person in zip(positions, people))
+        else:
+            tags = ", ".join(x[0] for x in people)
         # Always use N, including for jobs restored with legacy options.
         prompt = ", ".join(part for part in (frame["n"], tags) if part)
         digest = self.n(cfg, dest, seed, prompt, frame["negative"], size)
