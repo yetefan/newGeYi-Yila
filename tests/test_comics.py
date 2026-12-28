@@ -357,76 +357,127 @@ def test_terminal_rejection_refunds_original_period(studio):
 
 
 @pytest.mark.parametrize("legacy", [{}, {"n_first": False}, {"n_first": True}])
-def test_draw_only_n_even_for_old_jobs(studio, tmp_path, legacy):
+def test_draw_only_c_even_for_old_jobs(studio, tmp_path, legacy):
     frame = dict(c="local", n="remote", negative="bad")
+    repair = (tmp_path / "source.png", [0.1, 0.3, 0.7, 0.9])
     with (
-        patch("newGeYi.comics.drawing.Comfy.render") as local,
-        patch.object(studio.backend, "n", side_effect=["digest", TimeoutError()]) as remote,
+        patch("newGeYi.comics.drawing.Comfy.render", side_effect=["digest", TimeoutError()]) as local,
+        patch.object(studio.backend, "n", side_effect=AssertionError) as remote,
     ):
         args = (1, DEFAULT | legacy, tmp_path / "panel.png", frame, 1, [("blue eyes", None)])
-        assert studio.backend.draw(*args, seed=45)[:3] == (45, "N", "digest")
-        assert remote.call_args.args[3] == "remote, blue eyes"
+        assert studio.backend.draw(*args, repair=repair, seed=45)[:3] == (45, "C", "digest")
+        assert local.call_args.args[2] == "local, blue eyes"
+        assert local.call_args.args[-1] == repair
+        frame.pop("c")
         with pytest.raises(TimeoutError):
             studio.backend.draw(*args, seed=46)
-        assert remote.call_count == 2
-        local.assert_not_called()
+        assert local.call_args.args[2] == "remote, blue eyes"
+        remote.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["paused", "unconfigured", "timeout", "balance", "unavailable"])
-def test_n_failure_refunds_and_never_uses_local_draw(studio, failure):
+@pytest.mark.parametrize("failure", [ConnectionError(), TimeoutError(), ValueError("node unavailable")])
+def test_c_failure_refunds_and_never_uses_n(studio, failure):
     db = studio.db
     i = db.submit("demo", "s", "u", "author", {})[0]
     assert db.remaining("u") == 4
     frame = dict(id="1", n="night", negative="text", ratio=1, characters=[])
     db.update(i, plan=dump(dict(pages=[dict(panels=[frame])], cover=frame | dict(id="cover"))))
-    db.set(n_paused=failure == "paused")
-    studio.backend.key = Mock(return_value="" if failure == "unconfigured" else "test")
     studio.tell = Mock()
     with (
-        patch("newGeYi.comics.drawing.Comfy.request") as local,
-        patch("newGeYi.comics.backend.requests.post") as send,
-        patch("newGeYi.comics.backend.time.sleep"),
+        patch("newGeYi.comics.drawing.Comfy.render", side_effect=failure) as local,
+        patch.object(studio.backend, "n", side_effect=AssertionError) as remote,
     ):
-        if failure == "timeout":
-            send.side_effect = TimeoutError()
-        else:
-            send.return_value = SimpleNamespace(
-                status_code=402 if failure == "balance" else 503, headers={}, content=b""
-            )
         studio.work()
         studio.work()
-        local.assert_not_called()
-        assert send.call_count == {"paused": 0, "unconfigured": 0, "unavailable": 3}.get(failure, 1)
+        local.assert_called_once()
+        remote.assert_not_called()
     assert db.get(i)["status"] == "failed" and db.remaining("u") == 5
     assert db.get(i)["charged"] == 0
     studio.tell.assert_called_once()
 
 
-def test_panel_disallows_local_render(studio):
+def test_panel_c_settings_and_diagnostic(studio):
+    from newGeYi.comics.admin import diagnostic
     data = handle(studio, {}, False)
-    assert not {"c_url", "n_first", "lora", "workflow"}.intersection(data["options"])
-    for op in [dict(op="test_c"), dict(op="save", patch={"n_first": False})]:
+    assert data["options"]["drawing"] == "C"
+    assert not {"c_url", "n_first"}.intersection(data["options"])
+    for change in ({"c_url": "https://example.com"}, {"n_first": False}, {"lora": "../a.safetensors"},
+                   {"weight": 4}, {"steps": 1}, {"highres": 1}):
         with pytest.raises((Refused, ValueError)):
-            handle(studio, op | dict(revision=data["revision"]), True)
-    new = handle(
-        studio,
-        dict(op="save", revision=data["revision"], patch={"pixels": 832, "refine": 2}),
-        True,
-    )
-    assert new["options"]["pixels"] == 832 and new["options"]["refine"] == 2
+            handle(studio, dict(op="save", patch=change, revision=data["revision"]), True)
+    patch_c = dict(pixels=832, refine=2, highres=True, steps=18, weight=0.9, cfg=4.5)
+    new = handle(studio, dict(op="save", revision=data["revision"], patch=patch_c), True)
+    assert patch_c.items() <= new["options"].items()
+    with patch("newGeYi.comics.drawing.Comfy.render") as local, patch.object(studio.backend, "n") as remote:
+        diagnostic(studio, "test_c", studio.db.config(), 0)
+        local.assert_called_once()
+        remote.assert_not_called()
 
 
-def test_director_uses_n_for_storyboard_and_review(studio):
+def test_director_uses_c_for_storyboard_and_review(studio):
     cfg = studio.db.config()
     request = studio.director.request = Mock()
     job = dict(scope="s", mode="日常", pages=1, kind="投稿")
     studio.director.plan(job, cfg, {}, {}, {}, [])
-    assert request.call_args.args[4]["model"] == cfg["n_model"]
-    assert 5 in request.call_args.args[2] and 4 not in request.call_args.args[2]
-    frame = dict(id="1", scene="snow", characters=[], dialogue=[], n="snowing", c="legacy")
+    assert request.call_args.args[4]["model"] == cfg["model"]
+    assert 4 in request.call_args.args[2] and 5 not in request.call_args.args[2]
+    frame = dict(id="1", scene="snow", characters=[], dialogue=[], n="legacy", c="snowing")
     studio.director.check(job, cfg, [frame], [], {})
     check = request.call_args.args[4]["review"][0]
-    assert check["n"] == "snowing" and "c" not in check
+    assert check["c"] == "snowing" and "n" not in check
+
+
+@pytest.mark.parametrize("region", [None, [], [0, 0, 1, 1], [1, 0, 0, 1], [-1, 0, 0.3, 1]])
+def test_local_review_rejects_missing_or_full_region(region):
+    item = dict(id="1", result="local", region=region, reason="hand", avoid=[])
+    with pytest.raises(ValueError):
+        review(dict(items=[item]), ["1"])
+
+
+def test_comfy_highres_repair_preserves_outside_box(tmp_path):
+    import io
+    from newGeYi.comics.drawing import Comfy, save_image
+
+    src, dest = tmp_path / "source.png", tmp_path / "result.png"
+    Image.new("RGB", (192, 192), "green").save(src)
+    raw = io.BytesIO()
+    Image.new("RGB", (192, 192), "blue").save(raw, "PNG")
+    api = Comfy(DEFAULT | dict(highres=True))
+    api.upload = Mock(return_value="source.png")
+    sent = {}
+
+    def request(path, **kw):
+        if path == "prompt":
+            sent.update(kw["json"]["prompt"])
+            return Mock(json=lambda: {"prompt_id": "job"})
+        if path == "history/job":
+            row = dict(status=dict(status_str="success"), outputs={str(len(sent)): dict(images=[{}])})
+            return Mock(json=lambda: {"job": row})
+        if path == "queue":
+            return Mock(json=lambda: dict(queue_running=[], queue_pending=[]))
+        return Mock(content=raw.getvalue())
+
+    class AnyNode:
+        def __contains__(self, value):
+            return True
+
+    api.request = request
+    api._node_cache = {api.base: (float("inf"), AnyNode())}
+    region = [0.25, 0.125, 0.75, 0.5]
+    api.render(dest, 57, "a hand", "letters", (128, 128), [("blue", src)], (src, region))
+    api.upload.assert_called_once_with(src)
+    classes = [n["class_type"] for n in sent.values()]
+    assert "SetLatentNoiseMask" in classes and "LatentUpscaleBy" not in classes
+    mask = next(n["inputs"] for n in sent.values() if n["class_type"] == "MaskComposite")
+    assert (mask["x"], mask["y"]) == (48, 24)
+    assert sent[mask["source"][0]]["inputs"] == dict(width=96, height=72, value=1.0)
+    with Image.open(src) as original, Image.open(dest) as result:
+        expected = original.copy()
+        expected.paste("blue", (48, 24, 144, 96))
+        assert result.size == original.size and result.tobytes() == expected.tobytes()
+    Image.new("RGB", (128, 128)).save(src)
+    with pytest.raises(ValueError, match="size"):
+        save_image(raw.getvalue(), dest, (src, region))
 
 
 def test_admin(studio):
@@ -472,7 +523,7 @@ def test_yila_visual_profile_limits_role_data():
 
 
 @pytest.mark.parametrize("size", [7, 10])
-def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_path, size):
+def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_path, size, monkeypatch):
     import hashlib
 
     db = studio.db
@@ -493,7 +544,7 @@ def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_pa
     calls = []
 
     def frame(cast, positive):
-        return dict(scene="窗边", characters=cast, dialogue=[], n=positive, negative="text")
+        return dict(scene="窗边", characters=cast, dialogue=[], c=positive, negative="text")
 
     solo = frame(["Y"], "blue hair, green eyes, blue sky")
     group = frame(["A", "Y", "F1"], "a study, left character has blue hair, green eyes")
@@ -518,19 +569,25 @@ def test_yila_uses_same_identity_in_plan_draw_repair_cover_review(studio, tmp_pa
             assert images[data["context"].index("参考 Y")].read_bytes() == snapshot
             assert data["appearances"]["Y"] == identity
         return check(dict(items=[
-            dict(id=f["id"], result="redraw" if f["id"] in ("1", "3") and not db.one(
+            dict(id=f["id"], region=[0.1, 0.2, 0.6, 0.7],
+                 result=("local" if f["id"] == "3" else "redraw") if f["id"] in ("1", "3") and not db.one(
                 "select 1 from frames where job=? and pid=? and version=1", job, f["id"]
             ) else "pass", reason="pose", hint="fix hands", avoid=[], bubbles=[])
             for f in data["review"]
         ]))
 
-    def remote(cfg, dest, seed, prompt, negative, dimensions):
+    def local(dest, seed, prompt, negative, dimensions, people, repair):
+        if dest.name == "frame-3-1.png":
+            assert repair == (dest.with_name("frame-3-0.png"), [0.1, 0.2, 0.6, 0.7])
+        else:
+            assert repair is None
         calls.append((dest.name, prompt))
         Image.new("RGB", (192, 192), "white").save(dest)
         return hashlib.sha256(dest.read_bytes()).hexdigest()
 
     studio.director.request = request
-    studio.backend.n = remote
+    studio.backend.n = Mock(side_effect=AssertionError)
+    monkeypatch.setattr("newGeYi.comics.drawing.Comfy.render", staticmethod(local))
     studio.work()
     plan = json.loads(db.get(job)["plan"])
     identity = plan["cast"]["Y"]["prompt"]

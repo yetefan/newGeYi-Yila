@@ -46,6 +46,17 @@ def shape(ratio, pixels):
     return tuple(max(384, round(pixels * v / 64) * 64) for v in (math.sqrt(ratio), 1 / math.sqrt(ratio)))
 
 
+def repair_bounds(box, size):
+    x, y, r, b = box
+    w, h = size
+    if not (0 <= x < r <= 1 and 0 <= y < b <= 1):
+        raise ValueError("invalid repair region")
+    bounds = int(x * w), int(y * h), math.ceil(r * w), math.ceil(b * h)
+    if bounds == (0, 0, w, h):
+        raise ValueError("local repair requires a partial region")
+    return bounds
+
+
 def graph(cfg, seed, prompt, negative, size, people=(), repair=None):
     w, h = size
     nodes = {}
@@ -108,10 +119,10 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None):
     denoise = 0.89 if has_ref else 1.0
     if repair:
         name, box = repair
-        x, y, r, b = box or (0, 0, 1, 1)
+        x, y, r, b = repair_bounds(box, size) if box is not None else (0, 0, w, h)
         bg = add("SolidMask", width=w, height=h, value=0.0)
-        fg = add("SolidMask", width=max(8, int((r - x) * w)), height=max(8, int((b - y) * h)), value=1.0)
-        mask = add("MaskComposite", destination=bg, source=fg, x=int(x * w), y=int(y * h), operation="add")
+        fg = add("SolidMask", width=r - x, height=b - y, value=1.0)
+        mask = add("MaskComposite", destination=bg, source=fg, x=x, y=y, operation="add")
         latent = add(
             "SetLatentNoiseMask", samples=add("VAEEncode", pixels=photo(name, w), vae=vae), mask=mask
         )
@@ -141,7 +152,7 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None):
     return nodes
 
 
-def save_image(raw, dest):
+def save_image(raw, dest, repair=None):
     if len(raw) > 30_000_000:
         raise ValueError("image length")
     with Image.open(io.BytesIO(raw)) as im:
@@ -150,7 +161,17 @@ def save_image(raw, dest):
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".part-" + uuid.uuid4().hex)
-        im.convert("RGB").save(tmp, "PNG")
+        output = im.convert("RGB")
+        if repair and repair[1] is not None:
+            # The VAE round trip changes pixels even outside the noise mask.
+            with Image.open(repair[0]) as source:
+                if source.size != output.size:
+                    raise ValueError("repair size changed")
+                original = source.convert("RGB")
+            bounds = repair_bounds(repair[1], original.size)
+            original.paste(output.crop(bounds), bounds)
+            output = original
+        output.save(tmp, "PNG")
         os.replace(tmp, dest)
     return hashlib.sha256(dest.read_bytes()).hexdigest()
 
@@ -196,9 +217,13 @@ class Comfy:
             if time.monotonic() - start > 600:
                 raise TimeoutError("busy")
             time.sleep(3)
-        people = [(tag, self.upload(p) if p else "") for tag, p in people]
-        repair = (self.upload(repair[0]), repair[1]) if repair else None
-        nodes = graph(self.cfg, seed, prompt, negative, size, people, repair)
+        if repair and repair[1] is not None:
+            with Image.open(repair[0]) as source:
+                size = source.size  # A high-resolution original must not be downscaled.
+            repair_bounds(repair[1], size)
+        people = [(tag, self.upload(p) if p and not repair else "") for tag, p in people]
+        uploaded = (self.upload(repair[0]), repair[1]) if repair else None
+        nodes = graph(self.cfg, seed, prompt, negative, size, people, uploaded)
         stamp, info = self._node_cache.get(self.base, (0, None))
         if not info or time.monotonic() - stamp > 300:
             info = frozenset(self.request("object_info").json())
@@ -215,7 +240,7 @@ class Comfy:
                 if row["status"]["status_str"] != "success":
                     raise RuntimeError("comfy generation")
                 item = row["outputs"][str(len(nodes))]["images"][0]
-                return save_image(self.request("view", params=item).content, dest)
+                return save_image(self.request("view", params=item).content, dest, repair)
             time.sleep(1)
         raise TimeoutError("comfy history")
 

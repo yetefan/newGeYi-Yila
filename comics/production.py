@@ -264,10 +264,13 @@ class Production:
         else:
             if last:
                 hint = json.loads(last["review"])
-                f = f | {k: f[k] + ", " + hint["hint"] for k in ("c", "n")}
+                prompt = (f.get("c") or f["n"]) + ", " + hint["hint"]
                 if f["characters"] == ["Y"]:
-                    f["n"] = match_solo_traits(f["n"], plan["cast"]["Y"]["prompt"])
+                    prompt = match_solo_traits(prompt, plan["cast"]["Y"]["prompt"])
+                f = f | {"c": prompt}
                 if hint["result"] == "local":
+                    if not hint.get("region"):
+                        raise ValueError("missing repair region")
                     repair = (self.path(i, pid, last["version"]), hint["region"])
                 elif (
                     pid.isdigit()

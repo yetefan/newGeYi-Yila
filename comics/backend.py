@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import requests
 
-from .drawing import DEFAULT, n_body, unpack, save_image, shape
+from .drawing import DEFAULT, PREFIX, Comfy, n_body, unpack, save_image, shape
 
 
 def retry_wait(value, attempt):
@@ -106,7 +106,8 @@ class Backend:
             tags = ". ".join(f"{pos} character: {person[0]}" for pos, person in zip(positions, people))
         else:
             tags = ", ".join(x[0] for x in people)
-        # Always use N, including for jobs restored with legacy options.
-        prompt = ", ".join(part for part in (frame["n"], tags) if part)
-        digest = self.n(cfg, dest, seed, prompt, frame["negative"], size)
-        return seed, "N", digest, round(time.monotonic() - start, 2)
+        # Archived N plans can supply the wording, never the drawing route.
+        scene = (frame.get("c") or frame["n"]).strip().removeprefix(PREFIX).strip()
+        prompt = ", ".join(part for part in (scene, tags) if part)
+        digest = Comfy(cfg).render(dest, seed, prompt, frame["negative"], size, people, repair)
+        return seed, "C", digest, round(time.monotonic() - start, 2)
