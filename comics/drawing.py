@@ -72,6 +72,11 @@ def pose_map(size, actors):
             arm = [(side * 0.60, 0.83), (side * 0.64, 1.55)]
             if action == "hold":
                 arm = [(side * 0.64, 0.84), (side * 0.19 + direction * 0.32, 0.56)]
+            elif action == "grip":
+                # Stack the wrists along a handle instead of folding both at chest level.
+                near = side == (direction or 1)
+                arm = [(side * 0.59, 0.71 if near else 0.96),
+                       ((direction or 1) * (0.32 if near else 0.21), 0.36 if near else 1.10)]
             elif action == "fold":
                 arm = [(side * 0.59, 0.73), (-side * 0.35, 0.57)]
             elif side == (direction or 1):
@@ -83,6 +88,8 @@ def pose_map(size, actors):
                     arm = [(side * 1.12, -0.34), (side * 1.03, -1.14)]
                 elif action == "point":
                     arm = [(side * 1.14, 0.11), (side * 1.88, 0.06)]
+                elif action == "point_down":
+                    arm = [(side * 0.86, 0.57), (side * 1.32, 1.02)]
             offsets.extend([shoulder, *arm])
         for side in (-1, 1):
             offsets.extend([(side * 0.34, 1.92), (side * 0.44, 3.40), (side * 0.56, 4.86)])
@@ -109,7 +116,7 @@ def repair_bounds(box, size):
     return bounds
 
 
-def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None):
+def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None, actor_negatives=()):
     w, h = size
     nodes = {}
 
@@ -141,6 +148,8 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None)
 
     n = len(people)
     if n > 1:
+        if actor_negatives and len(actor_negatives) != n:
+            raise ValueError("actor mask count")
         # Keep a single latent scene. The feathered regions overlap at hand-off points.
         background = add("SolidMask", width=w, height=h, value=0.0)
         fade = max(8, round(w * 0.18 / n))
@@ -154,6 +163,17 @@ def graph(cfg, seed, prompt, negative, size, people=(), repair=None, guide=None)
             region = add("ConditioningSetMask", conditioning=encode(tag), mask=area,
                          set_cond_area="default", strength=0.5)
             positive = add("ConditioningCombine", conditioning_1=positive, conditioning_2=region)
+            if actor_negatives and actor_negatives[i]:
+                # Feather inwards. A ban on one actor must not span the hand-off
+                # zone of a neighbour who needs the same object.
+                start, end = round(w * i / n), round(w * (i + 1) / n)
+                core = add("SolidMask", width=end - start, height=h, value=1.0)
+                inner = add("FeatherMask", mask=core, top=0, bottom=0,
+                            left=fade if i else 0, right=fade if i + 1 < n else 0)
+                mask = add("MaskComposite", destination=background, source=inner, x=start, y=0, operation="add")
+                exclusion = add("ConditioningSetMask", conditioning=encode(actor_negatives[i]), mask=mask,
+                                set_cond_area="default", strength=0.65)
+                negative = add("ConditioningCombine", conditioning_1=negative, conditioning_2=exclusion)
     if guide and not repair:
         net = add("AnimaLLLiteApply", model=net, model_patch=add("ModelPatchLoader", name=POSE_MODEL),
                   image=add("LoadImage", image=guide), strength=1.0, start_percent=0.0, end_percent=0.8)
@@ -251,7 +271,7 @@ class Comfy:
         ).json()
         return obj["subfolder"] + "/" + obj["name"]
 
-    def render(self, dest, seed, prompt, negative, size, people=(), repair=None, poses=()):
+    def render(self, dest, seed, prompt, negative, size, people=(), repair=None, poses=(), actor_negatives=()):
         self.request("system_stats")
         start = time.monotonic()
         while True:
@@ -273,7 +293,7 @@ class Comfy:
         use_portrait = len(people) == 1 and not repair and not guide
         people = [(tag, self.upload(p) if p and use_portrait else "") for tag, p in people]
         uploaded = (self.upload(repair[0]), repair[1]) if repair else None
-        nodes = graph(self.cfg, seed, prompt, negative, size, people, uploaded, guide)
+        nodes = graph(self.cfg, seed, prompt, negative, size, people, uploaded, guide, actor_negatives)
         stamp, info = self._node_cache.get(self.base, (0, None))
         if not info or time.monotonic() - stamp > 300:
             info = frozenset(self.request("object_info").json())

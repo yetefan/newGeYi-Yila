@@ -7,7 +7,7 @@ import random
 import shutil
 import threading
 import time
-from .director import Director, conflicts, excluded_tags, match_solo_traits, yila_profile
+from .director import Director, match_solo_traits, yila_profile
 from .backend import Backend
 from .ledger import Ledger, dump
 from .layout import render
@@ -27,13 +27,6 @@ def current_review(row, cfg):
         if row["version"] < cfg.get("rework", {}).get(row["pid"], cfg["refine"]):
             return {}
     return result
-
-
-def redraw_traits(tags, excluded):
-    # The backend uses these both for the shared scene and for each regional mask.
-    return ", ".join(
-        tag.strip() for tag in re.split(r"[,，;；]", tags) if tag.strip() and not conflicts(tag, excluded)
-    )
 
 
 def eta(count):
@@ -298,8 +291,9 @@ class Production:
                         raise ValueError("missing repair region")
                     repair = (self.path(i, pid, last["version"]), verdict["region"])
                 if verdict["result"] == "redraw":
-                    excluded = excluded_tags(f["negative"])
-                    people = [(redraw_traits(tags, excluded), path) for tags, path in people]
+                    # Do not reintroduce a superseded action from the original shot.
+                    f = f | {"redraw": True, "actors": verdict.get("actors", {}),
+                             "poses": verdict.get("poses", f.get("poses", []))}
                 if (
                     verdict["result"] == "redraw"
                     and len(f["characters"]) < 2

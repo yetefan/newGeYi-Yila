@@ -717,6 +717,96 @@ def test_multi_actor_pose_never_stitches_portraits():
     assert "SetLatentNoiseMask" in dump(local) and "AnimaLLLiteApply" not in dump(local)
 
 
+def test_actor_masks_follow_character_ids_and_keep_shared_props(studio):
+    from newGeYi.comics.drawing import graph
+
+    chars = ["F1", "A", "F2"]
+    cues = {"A": dict(action="holding a long broom", negative="hands in pockets"),
+            "F2": dict(action="gripping another broom"),
+            "F1": dict(action="pointing a wooden ruler downward", negative="broom")}
+    cast = dict(name="角色", hair="短发", eyes="黑", build="高", outfit="长袖", features="笑脸",
+                prompt="brown hair", reference="portrait")
+    frame = dict(scene="院子", characters=chars, dialogue=[], actors=cues,
+                 c="three people, one ruler and two brooms", negative="extra fingers, watermark")
+    plan = validate(dict(title="庭院", continuity="早晨", pages=[dict(layout="整页", panels=[frame])],
+                         cover=frame, cast={k: cast for k in chars}), 1, {"A": {}})
+    f = plan["pages"][0]["panels"][0]
+    assert f["actors"] == plan["cover"]["actors"] and list(f["actors"]) == chars
+    people = [("nun, holding broom", ""), ("gray hoodie", ""), ("glasses", "")]
+    with patch("newGeYi.comics.drawing.Comfy.render") as draw:
+        studio.backend.draw(1, DEFAULT, None, f, 1, people)
+    _, seed, positive, negative, size, regions, _ = draw.call_args.args
+    restricted = draw.call_args.kwargs["actor_negatives"]
+    assert restricted == ["broom", "hands in pockets", ""]
+    assert "nun, holding broom" not in positive and "holding broom" in people[0][0]
+    assert "broom" not in negative and "extra fingers" in negative
+    assert all(cues[key]["action"] in regions[i][0] for i, key in enumerate(chars))
+    nodes = graph(DEFAULT, seed, positive, negative, size, regions, actor_negatives=restricted)
+
+    def inputs(link):
+        return nodes[link[0]]["inputs"]
+
+    sampler = next(node["inputs"] for node in nodes.values() if node["class_type"] == "KSampler")
+    branch = sampler["negative"]
+    for i in (1, 0):
+        local = inputs(inputs(branch)["conditioning_2"])
+        assert inputs(local["conditioning"])["text"] == restricted[i]
+        area = inputs(local["mask"])
+        width = inputs(inputs(area["source"])["mask"])["width"]
+        assert area["x"] == round(i * size[0] / 3)
+        assert area["x"] + width == round((i + 1) * size[0] / 3)
+        branch = inputs(branch)["conditioning_1"]
+    assert "broom" not in inputs(branch)["text"]
+    with pytest.raises(ValueError):
+        graph(DEFAULT, seed, positive, negative, size, regions, actor_negatives=["wrong"])
+
+
+def test_redraw_replaces_all_actor_actions_and_poses_in_one_call(studio):
+    from newGeYi.comics.ledger import dump
+    db = studio.db
+    i = db.submit("actors", "s", "u", "a", {})[0]
+    db.folder(i).mkdir(parents=True, exist_ok=True)
+    j = db.get(i)
+    actors = {"A": dict(action="pointing a ruler", negative="broom"),
+              "F1": dict(action="both hands gripping broom", negative="ruler")}
+    frame = dict(id="2", characters=list(actors), scene="院子", dialogue=[], ratio=1,
+                 c="old scene", negative="old ban", poses=[["right", "hold", "full"]] * 2,
+                 actors={"A": dict(action="old action"), "F1": dict(action="old gesture")})
+    plan = dict(cast={k: dict(prompt="dark hair") for k in actors}, refs={k: "a.png" for k in actors})
+    poses = [["right", "point_down", "full"], ["left", "grip", "full"]]
+    answer = ruler_review("redraw") | dict(actors=actors, poses=poses, positive="a ruler and a broom",
+                                           negative="watermark")
+    src = studio.path(i, "2", 0)
+    Image.new("RGB", (192, 192), "green").save(src)
+    studio.r.gateway.chat.return_value = SimpleNamespace(ok=True, text=dump(dict(items=[answer])))
+    verdict = studio.director.check(j, db.config(), [frame], [src], {})["2"]
+    studio.r.gateway.chat.assert_called_once()
+    with patch("newGeYi.comics.drawing.Comfy.render", return_value="digest") as draw:
+        studio.paint(j, db.config(), plan, frame, dict(version=0, checksum="old", review=dump(verdict)))
+    assert draw.call_args.kwargs == dict(poses=poses, actor_negatives=["broom", "ruler"])
+    assert "old" not in str(draw.call_args.args[2:6])
+    assert "gripping broom" in draw.call_args.args[5][1][0]
+    assert frame["actors"]["A"]["action"] == "old action"
+    for bad in ({"F3": actors["A"]}, actors | {"A": dict(action="remove ruler")},
+                actors | {"A": dict(action="holding a watermark")},
+                actors | {"A": dict(action="holding broom", negative="broom")}):
+        with pytest.raises(ValueError):
+            review(dict(items=[answer | dict(actors=bad)]), {"2": list(actors)})
+
+
+def test_legacy_group_separates_prop_bans_without_guessing():
+    from newGeYi.comics.backend import group_conditions
+    scene = ("One courtyard. On the left, a nun pointing a ruler. In the center, a boy holding a broom. "
+             "On the right, a boy holding another broom.")
+    people = [("nun", ""), ("boy, glasses", ""), ("boy", "")]
+    frame = dict(negative="nun holding broom, leaning broom, boy holding ruler, fused hands, watermark")
+    _, shared, regions, bans = group_conditions(frame, scene, people)
+    assert shared == "fused hands, watermark" and bans == ["broom", "", ""]
+    assert ["broom" in x[0] for x in regions] == [False, True, True]
+    _, _, old, _ = group_conditions(frame, "On the left, a nun. One other person.", people)
+    assert old == people
+
+
 def test_admin(studio):
     data = handle(studio, {}, False)
     patch = dict(op="save", revision=data["revision"], patch={"threshold": 60, "p2": "新提示"})
