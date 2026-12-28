@@ -58,6 +58,7 @@ KIND_LABELS = {
     'active': '主动回复',
     'passive': '被动回复',
     'memory_curate': '记忆提炼',
+    'comic': '漫画社',
     'affection': '好感评审',
     'narrator': '旁白',
     'chat': '聊天',

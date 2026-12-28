@@ -859,7 +859,8 @@ class LLMGateway:
                     f'恢复也只回到这里（「伊菈切换 自动」可取消）{unlock}')
 
     # ==================== 调用 ====================
-    def chat(self, req: ModelRequest, kind: str = 'chat', session_key: str = '') -> ModelResult:
+    def chat(self, req: ModelRequest, kind: str = 'chat', session_key: str = '', *,
+             chat_primary: Provider | None = None) -> ModelResult:
         start = time.monotonic()
         if req.cancel_event is not None and req.cancel_event.is_set():
             return ModelResult(ok=False, model=req.model, error_code='cancelled')
@@ -869,14 +870,23 @@ class LLMGateway:
             if budget is None:
                 budget = float(self._failover_cfg.get('total_timeout_seconds', 60) or 0)
             deadline = start + budget if budget > 0 else 0.0
-            candidates = self._ordered_pairs(kind)
-            if getattr(req, 'vision_required', False):
-                capable = ('gemini', 'claude', 'gpt-4o', 'gpt-4.1', 'gpt-5', 'qwen-vl', 'qwen2.5-vl', 'qwen3-vl')
-                candidates = [pair for pair in candidates if any(name in pair[0].model.lower() for name in capable)]
+            # Comics keep their original background fallback pool and one shared deadline.
+            candidates = self._ordered_pairs('memory_curate' if kind == 'comic' else kind)
             order = getattr(req, 'provider_order', ())
             if order:
                 ranks = {name: index for index, name in enumerate(order)}
                 candidates = sorted(candidates, key=lambda pair: ranks.get(pair[0].name, len(ranks)))
+            if kind == 'comic' and chat_primary is not None:
+                # Never borrow foreground health state. A chat-only channel is used
+                # for this request only and does not become a general background route.
+                name = chat_primary.name
+                state = next((st for p, st in self._pairs if p.name == name), None)
+                candidates = [(chat_primary, state or ProviderState(name))] + [
+                    pair for pair in candidates if pair[0].name != name
+                ]
+            if getattr(req, 'vision_required', False):
+                capable = ('gemini', 'claude', 'gpt-4o', 'gpt-4.1', 'gpt-5', 'qwen-vl', 'qwen2.5-vl', 'qwen3-vl')
+                candidates = [pair for pair in candidates if any(name in pair[0].model.lower() for name in capable)]
         if not candidates:
             return ModelResult(ok=False, error_code='no_provider',
                                error_message='未配置任何模型渠道')
@@ -2250,6 +2260,14 @@ class RoutingLLMGateway:
         self.background.stop_probe()
 
     def chat(self, req: ModelRequest, kind: str = 'chat', session_key: str = '') -> ModelResult:
+        if kind == 'comic':
+            # Snapshot at dispatch, not at submission. Do not hold the chat lock during I/O.
+            front = self.foreground
+            with front._lock:
+                primary = next((p for p, st in front._pairs
+                                if p.name == front._current_name and p.api_key
+                                and (st.healthy or st.cooldown_until <= time.time())), None)
+            return self.background.chat(req, kind=kind, session_key=session_key, chat_primary=primary)
         if kind in BACKGROUND_KINDS:
             lane = self.background
         elif kind in FOREGROUND_KINDS:

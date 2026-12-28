@@ -505,9 +505,9 @@ function renderComics(d){
    write(row,'测试 N 出图',()=>({op:'test_n'}),'','将直接调用 N 接口一次，可能产生费用。成功后解除暂停。');
  }else if(comicView===5){
    let a=box('主创与视觉模型');
-   note(a,'按优先顺序填写渠道名称，用英文逗号分隔。留空沿用模型池顺序。视觉审核只使用支持图片输入的模型。');
-   note(a,'可用渠道   '+d.models.join('、'));
-   let patch=fields(a,[['writer','主创优先渠道'],['vision','视觉优先渠道']]);
+   note(a,'每次请求优先跟随聊天当前渠道。带图任务仅使用支持识图的模型。备用渠道用英文逗号分隔，留空沿用后台顺序。');
+   note(a,'备用渠道   '+d.models.join('、'));
+   let patch=fields(a,[['writer','主创备用顺序'],['vision','审稿备用顺序']]);
    let b=box('制作提示词'),tabs=actions(b);
    d.prompts.forEach((p,i)=>i!==5&&button(tabs,p.name.slice(3),()=>{comicPrompt=i;renderComics(d);},comicPrompt===i?'primary':''));
    const area=field(b,d.prompts[comicPrompt].name,d.prompts[comicPrompt].text,'area');

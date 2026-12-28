@@ -27,6 +27,94 @@ def provider(name, kinds, priority):
 
 
 class RouteIsolationTest(unittest.TestCase):
+    def test_comic_follows_live_selection_instead_of_cached_background_order(self):
+        providers = [provider('first', ['chat', 'memory_curate'], 1) | {'model': 'gemini-first'},
+                     provider('second', ['chat', 'memory_curate'], 2) | {'model': 'gemini-second'},
+                     provider('manual', ['chat'], 3) | {'manual_only': True, 'model': 'gpt-4o'}]
+        gateway = RoutingLLMGateway(FakeStore(), {
+            'providers': providers, 'background_provider_order': ['second', 'first']})
+        calls = []
+
+        def accept(p, state, request, kind, session, **kwargs):
+            calls.append((p.name, p.model))
+            self.assertTrue(all(state is not other for _, other in gateway.foreground._pairs))
+            return ModelResult(ok=True, model=p.model)
+
+        gateway.background._call_provider = accept
+        req = ModelRequest(messages=[], model='', provider_order=('second',), vision_required=True)
+        self.assertTrue(gateway.chat(req, kind='comic').ok)
+        gateway.foreground.switch_to('second')
+        self.assertTrue(gateway.chat(req, kind='comic').ok)
+        gateway.foreground.switch_to('manual')
+        self.assertTrue(gateway.chat(req, kind='comic').ok)
+        self.assertTrue(gateway.chat(req, kind='memory_curate').ok)
+        gateway.reload({'providers': [providers[0] | {'model': 'gemini-updated'}]})
+        self.assertTrue(gateway.chat(req, kind='comic').ok)
+        self.assertEqual(calls, [('first', 'gemini-first'), ('second', 'gemini-second'),
+                                 ('manual', 'gpt-4o'), ('second', 'gemini-second'), ('first', 'gemini-updated')])
+
+    def test_comic_follows_automatic_chat_failover_without_switching_background(self):
+        providers = [provider('one', ['chat', 'memory_curate'], 1) | {'model': 'gpt-4o'},
+                     provider('two', ['chat', 'memory_curate'], 2) | {'model': 'gemini-second'}]
+        gateway = RoutingLLMGateway(FakeStore(), {
+            'providers': providers, 'background_provider_order': ['one', 'two'],
+            'failover': {'fail_threshold': 1, 'failure_grace_seconds': 0},
+        })
+        first, state = gateway.foreground._pairs[0]
+        gateway.foreground._mark_failure(first, state, 'http_401', 'chat')
+        self.assertEqual(gateway.foreground._current_name, 'two')
+        self.assertEqual(gateway.background._current_name, 'one')
+        gateway.background._call_provider = lambda p, *a, **k: ModelResult(ok=True, model=p.model)
+        req = ModelRequest(messages=[], model='', vision_required=True)
+        self.assertEqual(gateway.chat(req, kind='comic').model, 'gemini-second')
+        self.assertEqual(gateway.chat(req, kind='memory_curate').model, 'gpt-4o')
+
+    def test_comic_text_only_chat_never_gets_image_requests(self):
+        text = provider('text', ['chat'], 1)
+        vision = provider('vision', ['memory_curate'], 2) | {'model': 'gemini-vision'}
+        other = provider('other', ['memory_curate'], 3) | {'model': 'gpt-4o'}
+        gateway = RoutingLLMGateway(FakeStore(), {'providers': [text, vision, other]})
+        calls = []
+
+        def accept(p, *args, **kwargs):
+            calls.append(p.name)
+            return ModelResult(ok=True, model=p.model)
+
+        gateway.background._call_provider = accept
+        self.assertTrue(gateway.chat(ModelRequest(messages=[], model=''), kind='comic').ok)
+        req = ModelRequest(messages=[], model='', vision_required=True, provider_order=('other',))
+        self.assertTrue(gateway.chat(req, kind='comic').ok)
+        gateway.reload({'providers': [text]})
+        self.assertEqual(gateway.chat(req, kind='comic').error_code, 'no_provider')
+        self.assertEqual(calls, ['text', 'other'])
+
+    def test_comic_failure_preserves_chat_health_and_uses_one_deadline(self):
+        store = FakeStore()
+        gateway = RoutingLLMGateway(store, {
+            'providers': [provider('live', ['chat', 'memory_curate'], 1),
+                          provider('backup', ['memory_curate'], 2)],
+            'failover': {'full_cycles': 1, 'fail_threshold': 1, 'failure_grace_seconds': 0},
+        })
+        calls = []
+
+        def respond(p, url, body, retries, *args, **kwargs):
+            calls.append((p.name, kwargs.get('deadline', args[0] if args else None)))
+            return ModelResult(ok=p.name == 'backup', model=p.model,
+                               error_code='http_429' if p.name == 'live' else '')
+
+        gateway.background._request_provider = respond
+        req = ModelRequest(messages=[], model='', total_timeout_seconds=180, provider_order=('backup',))
+        for _ in range(2):
+            self.assertTrue(gateway.chat(req, kind='comic').ok)
+        self.assertEqual([name for name, _ in calls], ['live', 'backup'] * 2)
+        self.assertTrue(calls[0][1])
+        self.assertEqual(calls[0][1], calls[1][1])
+        self.assertEqual([call['kind'] for call in store.api_calls], ['comic'] * 4)
+        self.assertEqual(gateway.foreground._current_name, 'live')
+        self.assertTrue(gateway.foreground._pairs[0][1].healthy)
+        self.assertEqual(gateway.foreground._pairs[0][1].fail_count, 0)
+        self.assertFalse(gateway.background._pairs[0][1].healthy)
+
     def test_narrator_rides_the_foreground_lane_never_the_background_group(self):
         """旁白用前台模型组（骰主定）：不能被「未配置调用类型」拦下，也不能落到后台组。"""
         gw = RoutingLLMGateway(FakeStore(), {'providers': [

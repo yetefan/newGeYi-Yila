@@ -465,6 +465,7 @@ def test_one_visual_call_supplies_both_comfy_prompts(studio, result):
         studio.paint(j, cfg, plan, frame, dict(version=0, checksum="original", review=dump(verdict)))
     chat.assert_called_once()
     assert chat.call_args.args[0].vision_required
+    assert chat.call_args.kwargs["kind"] == "comic"
     draw.assert_called_once()
     _, seed, positive, negative, size, people, repair = draw.call_args.args
     assert answer["positive"] in positive and answer["negative"] in negative

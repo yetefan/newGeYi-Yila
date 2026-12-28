@@ -98,9 +98,9 @@ class StatusLineTest(unittest.TestCase):
         self.assertEqual(fmt_tokens('bad'), 'bad')
 
     def test_kind_labels_cover_real_kinds(self):
-        """四个真实 kind 都要有中文名，否则状态里会露出 `affection` 这种裸标识符。"""
+        """各业务 kind 都要有中文名，否则状态里会露出 `affection` 这种裸标识符。"""
         from newGeYi.routing.commands import KIND_LABELS
-        for kind in ('passive', 'active', 'memory_curate', 'affection'):
+        for kind in ('passive', 'active', 'memory_curate', 'affection', 'comic'):
             self.assertIn(kind, KIND_LABELS)
 
     def test_status_token_line(self):

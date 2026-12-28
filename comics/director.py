@@ -274,10 +274,10 @@ class Director:
                 max_tokens=16384 if 2 in roles else 4096,
                 request_id="comic-" + uuid.uuid4().hex,
                 provider_order=order,
-                vision_required=bool(images),
+                vision_required=bool(images) or 6 in roles,
                 total_timeout_seconds=180,
             )
-            res = self.r.gateway.chat(req, kind="memory_curate", session_key=scope)
+            res = self.r.gateway.chat(req, kind="comic", session_key=scope)
             if not res.ok:
                 raise RuntimeError("model unavailable")
             try:
