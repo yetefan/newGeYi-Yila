@@ -252,9 +252,9 @@ class SceneKeeper:
 
     def stop(self) -> None:
         self._stop.set()
-        thread, self._thread = self._thread, None
-        if thread is not None:
-            thread.join(timeout=2.0)
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.1)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -356,6 +356,8 @@ class SceneKeeper:
             return False
 
         data = self._ask(session_key, transcript)
+        if self._stop.is_set():
+            return False
         if data is None:
             self._backoff(session_key, now)
             return False
@@ -423,6 +425,7 @@ class SceneKeeper:
             model='',
             temperature=0.2,
             max_tokens=int(self.config.get('scene_max_tokens', 3200) or 3200),
+            cancel_event=self._stop,
         )
         try:
             result = self.gateway.chat(req, kind='scene', session_key=session_key)

@@ -93,6 +93,6 @@ class ExtraCommands:
                 if time.time()-self.preview_at.get(session, 0) < 15:
                     return '哎呀太急啦，等 15 秒再看嘛。'
                 self.preview_at[session] = time.time()
-            from ..presentation.renderer import SEND_IMAGE, escape_message_text
-            return SEND_IMAGE % escape_message_text('file:///' + path.resolve().as_posix(), parameter=True)
+            from ..presentation.renderer import image_message
+            return image_message('file:///' + path.resolve().as_posix())
         return None

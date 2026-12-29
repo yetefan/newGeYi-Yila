@@ -41,10 +41,29 @@ SEND_AT = '[CQ:at,qq=%s]'
 SEND_IMAGE = '[CQ:image,file=%s]'
 
 
+class _EncodedMessage(str):
+    """已经逐段编码的消息。只有本模块的文本和动作构造器可以授予此标记。"""
+
+
+def outbound_text(value: str) -> str:
+    """发送边界。原始命令回执只能发文字，保留普通方括号。"""
+    if isinstance(value, _EncodedMessage):
+        return str(value)
+    text = str(value or '').replace('&', '&amp;')
+    return re.sub(r'\[(?=(?:CQ|OP):)', '&#91;', text, flags=re.IGNORECASE)
+
+
+def image_message(uri: str, caption: str = '') -> str:
+    action = SEND_IMAGE % escape_message_text(uri, parameter=True)
+    if caption:
+        action += '\n' + escape_message_text(caption)
+    return _EncodedMessage(action)
+
+
 def escape_message_text(text: str, *, parameter: bool = False) -> str:
     """按 CQ/OP 文本规则编码；只让程序生成的白名单动作保留语法。"""
     text = str(text).replace('&', '&amp;').replace('[', '&#91;').replace(']', '&#93;')
-    return text.replace(',', '&#44;') if parameter else text
+    return text.replace(',', '&#44;') if parameter else _EncodedMessage(text)
 
 # 立绘表：名称 -> {'file': 文件名, 'desc': 什么时候用}
 #
@@ -767,7 +786,7 @@ class Renderer:
                     return ''
                 self._last_emote[session] = key
             self._note_emote(session, now)
-        return SEND_IMAGE % escape_message_text(f'file:///{path.resolve()}', parameter=True)
+        return image_message(f'file:///{path.resolve()}')
 
     def setup_emotes(self, source_dir: str) -> int:
         """从指定目录（含子目录）复制立绘进来，返回成功张数。
@@ -1050,7 +1069,7 @@ class Renderer:
         # 编码用户可见文本，再原样还原程序动作。
         parts = action_re.split(text) if action_re is not None else [text]
         text = ''.join(actions[part] if part in actions else escape_message_text(part) for part in parts)
-        return RenderedReply(text=text, voice_payload=voice_payload,
+        return RenderedReply(text=_EncodedMessage(text), voice_payload=voice_payload,
                              rest_reason=rest_reason)
 
     # ---------------- 输出形态整备 ----------------

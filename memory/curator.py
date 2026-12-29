@@ -20,6 +20,7 @@ import re
 import threading
 import time
 
+from .fact_evidence import FactEvidence, can_replace, changed_value
 from ..models import ModelRequest
 from ..runtime import sponsors
 from ..storage.database import SQLiteStore
@@ -80,7 +81,7 @@ CURATOR_RULES = """下面是一个 QQ 群最近的一段聊天记录（每行开
 {{
   "group_summary": "这段群聊发生了什么（1-2 句，只写公共事件）",
   "user_facts": [
-    {{"user_id": "QQ号", "fact": "关于这个人的稳定事实", "category": "身份/偏好/习惯/经历", "importance": 0.6, "scope": "global/group", "keywords": "检索关键词，逗号分隔，3-6个"}}
+    {{"user_id": "QQ号", "fact": "关于这个人的稳定事实", "source_record_id": 1, "quote": "本人原话", "category": "身份/偏好/习惯/经历", "importance": 0.6, "scope": "global/group", "keywords": "检索关键词，逗号分隔，3-6个"}}
   ],
   "expired_fact_ids": [被新事实替代或已失效的已知事实ID数字列表],
   "user_impressions": [
@@ -101,6 +102,8 @@ CURATOR_RULES = """下面是一个 QQ 群最近的一段聊天记录（每行开
      · 同义词和上位词都要给（事实写「跑团」，补「TRPG,桌游」；写「原神」，补「手游,米哈游」）；
      · 带上具体名词（游戏名、作品名、地点、宠物名、职业）；
      · 不要放"喜欢/觉得/今天"这种虚词，也不要抄整句原文。
+   - 每条事实填写当前说话人的原始 record_id 和连续原话 quote，保留主语、否定词和改口前后的信息。转述、猜测和故事设定都跳过。
+   - 旧记录没有编号时不编造来源。要替代旧事实必须引用本人对同一件事明确改口的原句。
    - 没把握的宁可不记
 3. expired_fact_ids：如果已知事实里某条信息已被本批次的新事实推翻或替代（例如「准备考研」变成「考研已上岸」），请在 user_facts 写入新事实，并在 expired_fact_ids 列出被替代的已知事实 ID。没有失效的不要填。
 4. user_impressions：只有在**现有印象**的基础上确实有新的认识时才更新，写 1 句高维印象。
@@ -359,6 +362,9 @@ class MemoryCurator:
             return False
         # 同一会话两次提炼之间留最小间隔，避免抖动时反复烧调用
         interval = float(cfg.get('memory_curate_min_interval', 120) or 120)
+        # 多批积压时缩短等待。每日限额和失败退避仍优先于加速。
+        batch = max(1, int(cfg.get('memory_curate_messages', 40) or 40))
+        interval /= max(1, min(4, pending // batch))
         if time.time() - self._last_run_at(session_key) < interval:
             return False
         # 上一批失败过就退避，别每 2 分钟拿同一批去撞墙
@@ -372,7 +378,7 @@ class MemoryCurator:
                 return False
         except Exception:  # noqa: BLE001 - 读不到统计就不拦
             pass
-        if pending >= int(cfg.get('memory_curate_messages', 40) or 40):
+        if pending >= batch:
             return True
         idle = float(cfg.get('memory_curate_idle_seconds', 900) or 900)
         last_at = self.store.buffer_last_at(session_key, cursor)
@@ -549,6 +555,9 @@ class MemoryCurator:
                 impressions=impression_text,
             )
             data = self._request_and_parse(tail, session_key)
+            if self._stop.is_set():
+                stats['error'] = 'stopped'
+                return stats
             if isinstance(data, str):
                 stats['error'] = data
                 wait = self._note_failure(session_key)
@@ -602,6 +611,9 @@ class MemoryCurator:
                     return stats
             # BEGIN IMMEDIATE 将版本/进度校验与整批写回串行化。
             with self.store.transaction() as conn:
+                if self._stop.is_set():
+                    stats['error'] = 'stopped'
+                    return stats
                 if self.store.forget_epoch() != epoch:
                     stats['error'] = 'forgotten'
                     return stats
@@ -638,7 +650,7 @@ class MemoryCurator:
                         legacy_data['group_summary'] = ''
                         legacy_data['self_memories'] = []
                 stored = self._store_results(session_key, legacy_data, real_ids, last_id, allowed_fact_ids,
-                                             source_ids=source_ids)
+                                             source_ids=source_ids, source_records=real_rows)
                 stored.update(episode_stats)
                 self.store.set_setting(f'mem.fragment:{session_key}', json.dumps(next_fragment))
                 self._note_success(session_key)
@@ -742,9 +754,11 @@ class MemoryCurator:
                 messages=messages,
                 model=model,
                 temperature=0.2 if not last_text else 0.0,
-                max_tokens=budget,
+                max_tokens=budget, cancel_event=self._stop,
             )
             result = self.gateway.chat(req, kind='memory_curate', session_key=session_key)
+            if self._stop.is_set():
+                return 'stopped'
             self._mark_run(session_key)
             if not result.ok:
                 code = result.error_code or 'failed'
@@ -811,6 +825,10 @@ class MemoryCurator:
                 fid = item.get('id') if isinstance(item, dict) else 0
                 fact = item.get('fact') if isinstance(item, dict) else str(item)
                 scope = item.get('scope', 'group') if isinstance(item, dict) else 'group'
+                if len(lines) >= 60:
+                    break
+                if scope == 'global' and not self.config.get('memory_cross_group_enabled', True):
+                    continue
                 if fid:
                     lines.append('  [ID=%d] %s（%s）：%s' % (fid, user_id, scope, fact))
                     allowed.add(int(fid))
@@ -819,19 +837,20 @@ class MemoryCurator:
         if not lines:
             return '', set()
         # 上限兜一下，别让去重上下文把提示词撑大
-        body = '\n'.join(lines[:60])
+        body = '\n'.join(lines)
         return ('\n已知事实（这些**已经记过了**，若未失效不要重复记；若已失效请在 expired_fact_ids 列出其 ID）：\n'
                 + body + '\n'), allowed
 
     def _store_results(self, session_key: str, data: dict, valid_ids: set[str],
                        last_id: int, allowed_fact_ids: set | None = None,
-                       source_ids: dict | None = None) -> dict:
+                       source_ids: dict | None = None, source_records=None) -> dict:
         validate_curator_data(data)
+        evidence = FactEvidence(source_records) if source_records is not None else None
         with self.store.transaction():
-            return self._apply_results(session_key, data, valid_ids, last_id, allowed_fact_ids, source_ids)
+            return self._apply_results(session_key, data, valid_ids, last_id, allowed_fact_ids, source_ids, evidence)
 
     def _apply_results(self, session_key: str, data: dict, valid_ids: set[str], last_id: int,
-                       allowed_fact_ids: set | None, source_ids: dict | None) -> dict:
+                       allowed_fact_ids: set | None, source_ids: dict | None, evidence: FactEvidence | None) -> dict:
         stats = {'summary': 0, 'facts': 0, 'self': 0, 'skipped': 0, 'expired': 0, 'impressions': 0}
 
         # ---- L1 群级摘要（只有公共事件）----
@@ -844,19 +863,6 @@ class MemoryCurator:
                 session_key, keep=int(self.config.get('memory_summary_keep', 200) or 200))
         elif summary:
             logger.warning('群摘要过长已丢弃（%d 字）', len(summary))
-
-        # ---- 过期/失效旧事实 ----
-        # 只认「本批真的给它看过」的 ID：模型幻觉一个数字，绝不能把别人的事实标成失效。
-        for fid in data.get('expired_fact_ids') or []:
-            try:
-                fid_int = int(fid)
-            except (ValueError, TypeError):
-                continue
-            if allowed_fact_ids is not None and fid_int not in allowed_fact_ids:
-                logger.info('忽略模型给的过期事实 ID=%s（不在本批已知事实里）', fid_int)
-                continue
-            self.store.expire_user_fact(fid_int)
-            stats['expired'] += 1
 
         is_priv = _is_private_session(session_key)
         cur_scope = 'private' if is_priv else 'group'
@@ -878,20 +884,22 @@ class MemoryCurator:
                 if self.store.set_user_impression(uid, imp_summary, scope=cur_scope):
                     stats['impressions'] += 1
 
-        # ---- L2 用户事实（speaker 硬校验）----
-        for item in (data.get('user_facts') or [])[:20]:
-            if not isinstance(item, dict):
-                continue
-            uid = str(item.get('user_id') or '').strip()
-            fact = str(item.get('fact') or '').strip()
-            if not uid or not fact:
-                continue
-            if uid not in valid_ids:
-                # 模型编造的 QQ 号，或不是本批用户 —— 丢弃，绝不入库
+        # 同批逐条处理完才推进游标。来源错误只拒绝该条，不影响其他说话人。
+        stats['refused'] = 0
+        replacements = {}
+        touched = set()
+        for item in data.get('user_facts') or []:
+            uid = item['user_id'].strip()
+            fact = item['fact'].strip()[:200]
+            if not uid or not fact or uid not in valid_ids:
                 stats['skipped'] += 1
-                logger.debug('丢弃来源不明的用户事实：%s / %s', uid, fact[:40])
                 continue
-            fact = fact[:200]
+            quote = evidence.verify(item, uid, fact) if evidence is not None else ''
+            if evidence is None and ('source_record_id' in item or 'quote' in item):
+                quote = None
+            if quote is None:
+                stats['refused'] += 1
+                continue
             if is_priv:
                 # 私聊提炼：事实严格绑定当前私聊会话，绝不设为 global 跨群扩散
                 target_session = session_key
@@ -905,21 +913,37 @@ class MemoryCurator:
             fuzzy_thresh = float(self.config.get('memory_fuzzy_dedup_threshold', 0.60))
 
             existing = self.store.find_similar_user_fact(target_session, uid, fact, threshold=fuzzy_thresh)
-            if existing:
+            if existing and not changed_value(existing['fact'], fact, quote):
                 self.store.touch_user_fact(existing['id'])
                 stats['skipped'] += 1
-                continue
-            self.store.add_user_fact(
-                target_session, uid, fact,
-                category=str(item.get('category') or '').strip()[:12],
-                source='inferred',
-                importance=clamp01(item.get('importance'), 0.5),
-                # 模型给的同义/上位词：检索端靠它实现「换说法也能搜到」
-                keywords=item.get('keywords'),
-            )
-            stats['facts'] += 1
-            # 容量兜底：字面归一化挡不住换说法的重复，超量就淘汰分数最低的。
-            # 二档赞助者的记忆不参与淘汰（protect_ids），单人裁剪和按群总量裁剪都认。
+                if not self.store.find_user_fact(target_session, uid, fact):
+                    continue
+            else:
+                self.store.add_user_fact(
+                    target_session, uid, fact,
+                    category=str(item.get('category') or '').strip()[:12],
+                    source='inferred', importance=clamp01(item.get('importance'), 0.5),
+                    keywords=item.get('keywords'),
+                )
+                stats['facts'] += 1
+                touched.add((target_session, uid))
+            if quote:
+                replacements.setdefault((target_session, uid), []).append((fact, quote))
+
+        # 仅本轮展示过的自动事实可被同一人、同一范围的已写入新事实替代。
+        # 用户主动「记住」的事实依旧交给确认式修正处理。
+        requested = set(data.get('expired_fact_ids', ())).intersection(allowed_fact_ids or ())
+        for fid in requested:
+            old = self.store._conn().execute(
+                "SELECT session_key,user_id,fact FROM user_facts WHERE id=? AND valid_to=0 AND source='inferred'",
+                (fid,)).fetchone()
+            if old and any(can_replace(old[2], fact, quote)
+                           for fact, quote in replacements.get((old[0], old[1]), ())):
+                self.store.expire_user_fact(fid)
+                stats['expired'] += 1
+
+        # 一人多条时只清点一次容量，先处理有依据的失效，避免挤掉仍有效的事实。
+        for target_session, uid in touched:
             stats['trimmed'] = stats.get('trimmed', 0) + self.store.trim_user_facts(
                 target_session, uid,
                 max_per_user=int(self.config.get('memory_max_facts_per_user', 50) or 0),
@@ -982,7 +1006,7 @@ class MemoryCurator:
         self._stop.set()
         thread = self._thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=2)
+            thread.join(timeout=0.1)
 
     PROPOSAL_SWEEP_SECONDS = 3600
     _last_expire = 0.0
@@ -1003,26 +1027,40 @@ class MemoryCurator:
 
     def _loop(self) -> None:
         tick = max(15, int(self.config.get('memory_curate_tick_seconds', 60) or 60))
-        while not self._stop.wait(tick):
+        round_start = 0
+        delay = tick
+        while not self._stop.wait(delay):
+            delay = tick
             try:
                 self._expire_proposals_if_due()
             except Exception:  # noqa: BLE001 - 清理失败不影响提炼
                 logger.exception('约定提议过期清理失败')
             try:
-                for session_key in self.store.buffer_sessions():
+                sessions = list(self.store.buffer_sessions())
+                if not sessions:
+                    continue
+                round_start %= len(sessions)
+                for session_key in sessions[round_start:] + sessions[:round_start]:
                     if self._stop.is_set():
                         return
                     if not self.should_run(session_key):
                         continue
                     stats = self.run_once(session_key)
+                    if stats.get('error') == 'stopped':
+                        return
+                    if (not stats.get('error') and self.store.buffer_pending(session_key, self.cursor(session_key))
+                            >= int(self.config.get('memory_curate_messages', 40) or 40)):
+                        delay = min(delay, 15)
+                    if stats.get('refused'):
+                        logger.info('因缺少可靠原话跳过 %d 条候选事实', stats['refused'])
                     if stats.get('summary') or stats.get('facts') or stats.get('self'):
                         logger.info(
-                            '记忆提炼 %s：摘要%d 事实%d 自身%d 跳过%d',
-                            session_key, stats['summary'], stats['facts'],
-                            stats['self'], stats['skipped'],
+                            '记忆提炼完成：摘要%d 事实%d 自身%d 跳过%d',
+                            stats['summary'], stats['facts'], stats['self'], stats['skipped'],
                         )
                     elif stats.get('error'):
-                        logger.warning('记忆提炼 %s 未完成：%s', session_key, stats['error'])
+                        logger.warning('记忆提炼未完成：%s', stats['error'])
+                round_start += 1
             except Exception:  # noqa: BLE001 - 后台线程永不退出
                 logger.exception('记忆提炼循环异常')
 

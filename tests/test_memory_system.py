@@ -181,7 +181,12 @@ class MemorySystemTest(unittest.TestCase):
             'self_memories': []
         }
 
-        stats = curator._store_results('group:99999', mock_data, {'10001'}, last_id=100)
+        quote = '我以前正在全职备考研究生，现在考研成功上岸，正在读研一'
+        mock_data['user_facts'][0].update(scope='group', source_record_id=100, quote=quote)
+        stats = curator._store_results('group:99999', mock_data, {'10001'}, last_id=100,
+                                       allowed_fact_ids={fid}, source_records=[{
+                                           'id': 100, 'role': 'user', 'sender_id': '10001',
+                                           'content': quote, 'metadata': {'space_id': 'chat'}}])
         self.assertEqual(stats['expired'], 1)
         self.assertEqual(stats['facts'], 1)
         self.assertEqual(stats['impressions'], 1)
@@ -438,6 +443,7 @@ class MemorySystemTest(unittest.TestCase):
         runtime.permissions.is_master.return_value = False
         runtime.permissions.is_group_admin.return_value = False
         runtime.video_context = None
+        runtime.instance.prefix = '伊菈'
         handler = CommandRouter(runtime)
 
         shown = handler._cmd_view_my_memory(msg)

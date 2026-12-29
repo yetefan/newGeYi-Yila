@@ -20,7 +20,7 @@ from ..models import ModelRequest, SessionKey
 from ..storage.daily_report_store import BJ, DailyReportStore
 from ..presentation.daily_report_card import render_daily_report
 from ..presentation.daily_report_avatars import AvatarCache
-from ..presentation.renderer import SEND_IMAGE, escape_message_text
+from ..presentation.renderer import escape_message_text, image_message
 
 logger = logging.getLogger('newGeYi.daily_report')
 
@@ -284,7 +284,7 @@ class DailyReportService:
             render_board(data, path)
             if not self.enabled(key, msg.session.target_id):
                 return ''
-            return SEND_IMAGE % escape_message_text(path.resolve().as_uri(), parameter=True)
+            return image_message(path.resolve().as_uri())
         except Exception:
             logger.exception('日报榜单绘制失败，改发文字')
             return escape_message_text('\n'.join(fallback))
@@ -704,7 +704,7 @@ class DailyReportService:
             size = path.stat().st_size
             if not size:
                 raise ValueError('日报图片为空')
-            payload = SEND_IMAGE % escape_message_text(path.resolve().as_uri(), parameter=True)
+            payload = str(image_message(path.resolve().as_uri()))
             kwargs = {'host_id': session.host_id} if session.host_id else {}
             # 提交发送前持久化门闩；之后异常不改回 failed，防响应丢失时重复发送。
             if not self.store.mark_sending(key, day, attempt=attempt, reward=reward):

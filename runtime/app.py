@@ -37,7 +37,8 @@ from ..memory.repository import MemoryRepository
 from ..memory.spaces import current_space, ensure_space, snapshot_space
 from ..memory.worldbook import WorldbookService, is_story_mode
 from ..models import IncomingMessage, ModelRequest, SessionKey
-from ..presentation.renderer import Renderer, has_thought_header, detect_meta_leak, is_silent_reply, op_codes_to_plain
+from ..presentation.renderer import (Renderer, has_thought_header, detect_meta_leak,
+                                     is_silent_reply, op_codes_to_plain, outbound_text)
 from ..providers.llm_gateway import RoutingLLMGateway
 from ..relationship.service import RelationshipService
 from ..relationship.stages import DAILY_TOPIC_HEADING
@@ -611,7 +612,7 @@ class Runtime:
                     ),
                     self.proc.log,
                 )
-                plugin_event.send('private', int(owner_id), text)
+                plugin_event.send('private', int(owner_id), outbound_text(text))
                 sent = True
                 logger.info('已私聊通知骰主 %s', owner_id)
             except Exception:  # noqa: BLE001 - 通知失败不影响主流程
@@ -1552,6 +1553,7 @@ class Runtime:
 
     # ==================== 回复发送 ====================
     def reply(self, msg: IncomingMessage, text: str) -> DeliveryResult:
+        text = outbound_text(text)
         plain = op_codes_to_plain(text).strip()
         cache_key = (msg.session.as_text(), plain)
         # 同步出站观察钩子可在 send 返回前触发；临时抑制不代表已发事实。
@@ -1680,7 +1682,7 @@ class Runtime:
             if random.random() < _POKE_EMOTE_PROB:
                 payload = self.renderer.emote_message(emote_key, session=f'poke:{key}')
             out = payload or text
-            result = event.reply(out)
+            result = event.reply(outbound_text(out))
             if result is False or (isinstance(result, dict) and (
                     result.get('active') is False or result.get('status') == 'failed' or result.get('retcode', 0) != 0)):
                 return
@@ -1732,6 +1734,6 @@ class Runtime:
             )
             # 先发图；画不出来就发原来的文字菜单
             menu = self.commands.menu_image() or self.commands._cmd_menu(None)  # type: ignore[arg-type]
-            pe.send('private', int(owner_id), menu)
+            pe.send('private', int(owner_id), outbound_text(menu))
         except Exception:  # noqa: BLE001
             logger.exception('menu failed')

@@ -287,10 +287,12 @@ class Batch2MemoryTest(unittest.TestCase):
         self.assertEqual(len(self.store.impression_history('1')), 1)
 
     def test_expiration_and_summary_trim_errors_are_not_swallowed(self):
-        self.append('新内容')
-        old = self.store.add_user_fact(self.session, '1', '旧事实')
+        quote = '我不再喝红茶，改喝乌龙茶了'
+        rid = self.store.buffer_append(self.session, 'user', quote, '1', metadata={'space_id': 'chat'})
+        old = self.store.add_user_fact(self.session, '1', '喜欢喝红茶')
         self.store.add_group_summary(self.session, '旧摘要')
         self.gateway.data = dict(self.rich_data(), expired_fact_ids=[old])
+        self.gateway.data['user_facts'][0].update(source_record_id=rid, quote=quote)
         for clause in ('BEFORE UPDATE ON user_facts', 'BEFORE DELETE ON group_summaries'):
             with self.subTest(clause=clause):
                 before = self.snapshot()

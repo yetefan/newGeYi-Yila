@@ -20,7 +20,7 @@ from ..memory.spaces import (SPACE_PREFIX, current_space, list_stories, new_stor
 from ..memory.worldbook import (is_story_mode, list_story_mode_sessions, list_story_mode_users,
                                 set_story_mode)
 from ..models import IncomingMessage
-from ..presentation.renderer import escape_message_text
+from ..presentation.renderer import escape_message_text, image_message
 from ..presentation.renderer import load_emote_table  # noqa: F401  （保留导出）
 from ..runtime import sponsors
 from . import group_other_ai
@@ -90,8 +90,8 @@ STORY_SWITCH_COMMANDS = frozenset((
 ))
 # 沉浸篇章指令（docs/IMMERSION_MODE.md）。只做私聊。
 IMMERSION_ON_COMMANDS = ('沉浸模式开', '开启沉浸模式', '进入沉浸模式', '沉浸开')
-IMMERSION_OFF_COMMANDS = ('沉浸模式关', '关闭沉浸模式', '退出沉浸模式', '沉浸关')
-IMMERSION_STATUS_COMMANDS = ('沉浸模式', '沉浸状态', '沉浸设定', '沉浸模式状态')
+IMMERSION_OFF_COMMANDS = ('回日常', '沉浸模式关', '关闭沉浸模式', '退出沉浸模式', '沉浸关')
+IMMERSION_STATUS_COMMANDS = ('共演状态', '沉浸模式', '沉浸状态', '沉浸设定', '沉浸模式状态')
 IMMERSION_GROUP_DENY = '沉浸模式目前只支持私聊哦～想演一段只属于我们的故事，私聊我试试吧。'
 # 注意：这是给玩家看的逐字文案，2026-11-17 由 lead 审核定稿，不要再润色。
 GROUP_STORY_SWITCH_DENY = (
@@ -194,6 +194,7 @@ class CommandRouter:
             '',
             '[生活] 伊菈生活 | 伊菈生活允许联系 / 伊菈生活取消联系 | 伊菈生活管理（主人）',
             '[关系] 伊菈关系（看看她现在怎么看你） | 伊菈今日额度 | 伊菈群聊记忆开/关（私聊里要不要带上群里的事）',
+            '[进度] 伊菈共演状态 | 伊菈剧情进度 [物品/去向/待办 内容] | 伊菈回日常',
             '[存档] 伊菈剧情存档 名称 | 伊菈剧情分支 名称 | 伊菈剧情存档列表 | 伊菈删除剧情存档 名称',
             '[篇章] 伊菈剧情篇章 | 伊菈新建剧情 名称 | 伊菈续接剧情 编号 | 伊菈重开剧情 名称 | 伊菈剧情回顾 [编号] | 伊菈删除回顾 编号',
             '[沉浸] 伊菈沉浸模式开/关（扮演自设角色，和她演一段故事） | 伊菈沉浸状态 | 伊菈设定角色 内容 | 伊菈设定场景 内容 | 伊菈设定关系 内容 | 伊菈设定约定 内容',
@@ -282,7 +283,6 @@ class CommandRouter:
             from pathlib import Path
             from uuid import uuid4
             from ..presentation.menu_card import render_menu_card
-            from ..presentation.renderer import SEND_IMAGE
 
             with self._menu_locks[show_shrimp]:
                 channel = ''
@@ -302,7 +302,7 @@ class CommandRouter:
             return ''
         if not path:
             return ''
-        return SEND_IMAGE % escape_message_text('file:///' + path.replace('\\', '/'), parameter=True)
+        return image_message('file:///' + path.replace('\\', '/'))
 
     def _trim_old_menus(self, folder) -> None:
         try:
@@ -338,14 +338,13 @@ class CommandRouter:
             return []
         try:
             from ..presentation.report_card import render_reports
-            from ..presentation.renderer import SEND_IMAGE
             import secrets
             folder = plugin_config.get_state_dir()
             notes = getattr(self, '_card_notes', None)
             self._card_notes = None
             paths = render_reports(body, folder / ('report-%d-%s.png' % (int(time.time() * 1000), secrets.token_hex(3))), notes)
             self._trim_reports(folder)
-            return [SEND_IMAGE % escape_message_text('file:///' + str(path).replace('\\', '/'), parameter=True) for path in paths]
+            return [image_message('file:///' + str(path).replace('\\', '/')) for path in paths]
         except Exception:
             logger.exception('分页报告图生成失败，改发完整文字')
             return []
@@ -355,7 +354,6 @@ class CommandRouter:
         if body.count('\n') < 2:
             return ''
         try:
-            from ..presentation.renderer import SEND_IMAGE
             from ..presentation.report_card import render_report
 
             folder = plugin_config.get_state_dir()
@@ -368,7 +366,7 @@ class CommandRouter:
             return ''
         if not path:
             return ''
-        return SEND_IMAGE % escape_message_text('file:///' + path.replace('\\', '/'), parameter=True)
+        return image_message('file:///' + path.replace('\\', '/'))
 
     @staticmethod
     def _trim_reports(folder) -> None:
@@ -735,7 +733,7 @@ class CommandRouter:
             for row in members[:30]:
                 nick = names.get(row['user_id'])
                 lines.append('  · %s%s  %s' % (
-                    row['user_id'], ('（%s）' % self._plain_command_text(nick)) if nick else '',
+                    row['user_id'], ('（%s）' % nick) if nick else '',
                     self._sponsor_state_text(row)))
             if len(members) > 30:
                 lines.append('  …另有 %d 人' % (len(members) - 30))
@@ -756,7 +754,7 @@ class CommandRouter:
         thanks = str(cfg.get('sponsor_thanks_text') or '').strip()
         lines.append('想说的谢谢: ' + (thanks if thanks else '（还没写呢）'))
         lines.append('改它：面板里改 sponsor_thanks_text，或者手改 config.json 再「重载设定」')
-        return '\n'.join(lines)
+        return self._plain_command_text('\n'.join(lines))
 
     @staticmethod
     def _sponsor_state_text(row: dict) -> str:
@@ -997,7 +995,7 @@ class CommandRouter:
     @staticmethod
     def _plain_command_text(value) -> str:
         """命令回执直接走 Runtime.reply：先打断 CQ/OP 码和实体编码。"""
-        return str(value or '').replace('&', '&amp;').replace('[', '&#91;').replace(']', '&#93;')
+        return escape_message_text(str(value or ''))
 
     def _episode_memory(self):
         # 延迟导入，模块关闭时不影响既有命令加载。
@@ -1035,7 +1033,7 @@ class CommandRouter:
         def show(row, with_state=True):
             content = self._episode_display(row.get('summary' if kind == 'event' else 'content', ''))
             state = '（%s）' % states.get(row.get('status'), '待确认') if kind != 'event' and with_state else ''
-            return '%s%s：%s' % (row['id'], state, self._plain_command_text(content[:240]))
+            return '%s%s：%s' % (row['id'], state, content[:240])
 
         if kind == 'event':
             lines.extend(show(row) for row in items)
@@ -1059,7 +1057,7 @@ class CommandRouter:
         noun = '经历' if kind == 'event' else '约定'
         lines.append(f'管理：伊菈删除{noun} ID / 伊菈纠正{noun} ID 内容'
                      + (' / 伊菈完成约定 ID / 伊菈取消约定 ID' if kind == 'commitment' else ''))
-        return '\n'.join(lines)
+        return self._plain_command_text('\n'.join(lines))
 
     def _cmd_episode_change(self, msg: IncomingMessage, action: str, kind: str, arg: str) -> str:
         """只接显式命令；归属/空间/version 在核心事务中校验，失败统一回执。"""
@@ -1300,7 +1298,7 @@ class CommandRouter:
                         if row['space_id'] == space_id), '日常聊天')
         state_text = '开启' if story_on else '关闭（日常模式）'
         lines = [
-            '· 当前记忆空间：' + self._plain_command_text(chapter),
+            '· 当前记忆空间：' + chapter,
             '· 分支存档：伊菈剧情存档 名称 / 伊菈剧情分支 名称 / 伊菈剧情存档列表。',
             '· 篇章操作：伊菈剧情篇章 / 伊菈新建剧情 名称 / 伊菈续接剧情 编号 / 伊菈重开剧情 名称。',
             f'【剧情探索模式】当前状态：{state_text}',
@@ -1310,7 +1308,7 @@ class CommandRouter:
             '  （私聊里随着关系变亲近，仍按原有阶段逐步开放设定；剧情模式不会绕过阶段限制）',
             '· 指令：发「伊菈剧情模式开」开启，「伊菈剧情模式关」切回日常模式。',
         ]
-        return '\n'.join(lines)
+        return self._plain_command_text('\n'.join(lines))
 
     def _cmd_story_mode_toggle(self, msg: IncomingMessage, enabled: bool) -> str:
         session_key = msg.session.as_text()
@@ -1341,9 +1339,9 @@ class CommandRouter:
             suffix = '（当前）' if row['space_id'] == active else ''
             kind = ('【沉浸】' if immersion_mod.get_card(
                 self.r.store, msg.session.as_text(), row['space_id']) is not None else '')
-            lines.append(f'{idx}. {kind}{self._plain_command_text(row.get("title"))}{suffix}')
+            lines.append(f'{idx}. {kind}{str(row.get("title") or "")}{suffix}')
         lines.append('伊菈续接剧情 编号 / 伊菈新建剧情 名称 / 伊菈重开剧情 名称 / 伊菈剧情模式关')
-        return '\n'.join(lines)
+        return self._plain_command_text('\n'.join(lines))
 
     def _cmd_story_open(self, msg: IncomingMessage, selector: str = '', resume: bool = False) -> str:
         session_key = msg.session.as_text()
@@ -1359,7 +1357,7 @@ class CommandRouter:
         title = next((row['title'] for row in list_stories(self.r.store, session_key)
                       if row['space_id'] == space_id), '剧情')
         verb = '续接' if resume else '新开'
-        return f'📖 已{verb}「{self._plain_command_text(title)}」。经历和约定按当前篇章保存。'
+        return self._plain_command_text(f'📖 已{verb}「{title}」。经历和约定按当前篇章保存。')
 
     # ------------- 沉浸篇章 -------------
     def _try_immersion(self, msg: IncomingMessage, text: str) -> bool:
@@ -1381,7 +1379,8 @@ class CommandRouter:
         on_arg = match(IMMERSION_ON_COMMANDS)
         off_arg = match(IMMERSION_OFF_COMMANDS)
         is_status = text in IMMERSION_STATUS_COMMANDS
-        if on_arg is None and off_arg is None and not is_status and field_cmd is None:
+        progress_arg = match(('剧情进度',))
+        if on_arg is None and off_arg is None and not is_status and field_cmd is None and progress_arg is None:
             return False
 
         if msg.is_group:
@@ -1393,12 +1392,21 @@ class CommandRouter:
         session_key = msg.session.as_text()
         store = self.r.store
 
-        if on_arg is not None:
+        if progress_arg is not None:
+            result = immersion_mod.progress_command(store, session_key, progress_arg)
+            self.r.reply(msg, self._plain_command_text(result))
+        elif on_arg is not None:
             self.r.reply(msg, self._cmd_immersion_on(msg, on_arg))
+        elif text == '回日常' and current_space(store, session_key) != 'chat':
+            self.r.reply(msg, self._cmd_story_mode_toggle(msg, False))
         elif off_arg is not None:
             self.r.reply(msg, self._cmd_immersion_off(msg))
         elif is_status:
-            self.r.reply(msg, self._cmd_immersion_status(msg))
+            space = current_space(store, session_key)
+            if text == '共演状态' and space != 'chat' and not immersion_mod.is_immersion(store, session_key, space):
+                self.r.reply(msg, self._cmd_story_mode_status(msg))
+            else:
+                self.r.reply(msg, self._cmd_immersion_status(msg))
         else:
             field = immersion_mod.FIELD_COMMANDS[field_cmd]
             arg = text[len(field_cmd):].lstrip(' ：:').strip()
@@ -1409,7 +1417,7 @@ class CommandRouter:
             elif not arg:
                 cur = immersion_mod.fields_of(immersion_mod.get_card(store, session_key, space)).get(field)
                 tip = f'伊菈{field_cmd} 内容（最多 {immersion_mod.FIELDS[field][2]} 字；发「伊菈{field_cmd} 清除」可清掉）'
-                self.r.reply(msg, f'当前{label}：{self._plain_command_text(cur) if cur else "（未设定）"}\n' + tip)
+                self.r.reply(msg, self._plain_command_text(f'当前{label}：{cur or "（未设定）"}\n' + tip))
             else:
                 try:
                     with store.transaction():
@@ -1418,7 +1426,7 @@ class CommandRouter:
                     self.r.reply(msg, f'{exc}')
                 else:
                     if cleaned:
-                        self.r.reply(msg, f'✅ 已记下{label}：{self._plain_command_text(cleaned)}')
+                        self.r.reply(msg, self._plain_command_text(f'✅ 已记下{label}：{cleaned}'))
                     else:
                         self.r.reply(msg, f'✅ 已清除{label}。')
         return True
@@ -1437,7 +1445,7 @@ class CommandRouter:
                     else '现在没有可以删除的小结。'
             title = rows[int(arg) - 1].get('title') or '剧情'
             story_recap.delete_recap(store, session_key, int(arg))
-            return '✅ 已删除「%s」的小结，之后聊天不会再提到它。（原来的剧情对话仍保留在篇章里）' % self._plain_command_text(title)
+            return self._plain_command_text(f'✅ 已删除「{title}」的小结，之后聊天不会再提到它。（原来的剧情对话仍保留在篇章里）')
         if not rows:
             return ('还没有留下小结的剧情。演完一段剧情（发「伊菈沉浸模式关」或「伊菈剧情模式关」）退出时，我会把它记下来。')
         if not arg:
@@ -1562,9 +1570,14 @@ class CommandRouter:
                     '想回到之前的沉浸剧情，发「伊菈剧情篇章」看编号，再发「伊菈续接剧情 编号」。')
         fields = immersion_mod.fields_of(card)
         lines = ['【沉浸剧情】']
+        for index, row in enumerate(list_stories(store, session_key), 1):
+            if row.get('space_id') == space:
+                lines.append(f'当前篇章 {index} · ' + str(row.get("title") or ""))
+                break
+        lines.append('本篇使用独立记忆。发「伊菈剧情进度 物品/去向/待办 内容」记录进度，发「伊菈回日常」暂停。')
         for key in immersion_mod.FIELD_ORDER:
             name = immersion_mod.FIELDS[key][0]
-            lines.append(f'· {name}：{self._plain_command_text(fields[key]) if key in fields else "（未设定）"}')
+            lines.append(f'· {name}：{fields[key] if key in fields else "（未设定）"}')
         cfg = self.r.config
         if cfg.get('immersion_affection_enabled', True):
             scale = float(cfg.get('immersion_affection_scale', 0.5) or 0)
@@ -1572,7 +1585,7 @@ class CommandRouter:
         else:
             lines.append('· 好感：剧情里的互动不累积好感；亲昵程度仍按你们现在的关系来。')
         lines.append('指令：伊菈设定角色 内容 | 伊菈设定场景 内容 | 伊菈设定关系 内容 | 伊菈设定约定 内容 | 伊菈沉浸模式关 | 伊菈续接剧情')
-        return '\n'.join(lines)
+        return self._plain_command_text('\n'.join(lines))
 
     def _active_story_sessions(self) -> list[str]:
         """当前处于剧情的会话：开关为真的 + 空间停在 story:* 的（两者取并集去重）。"""
@@ -1591,14 +1604,14 @@ class CommandRouter:
             if ':private:' in skey:
                 uid = skey.rsplit(':', 1)[-1]
                 alias = aliases.get(self.r.store, uid)
-                suffix = f'（{self._plain_command_text(alias)}）' if alias else ''
+                suffix = f'（{alias}）' if alias else ''
                 lines.append(f'  · 私聊 {uid}{suffix} [{skey}]')
             else:
                 gid = skey.rsplit(':', 1)[-1]
                 lines.append(f'  · 群聊 {gid} [{skey}]')
         if len(active_sessions) > 40:
             lines.append(f'  ……还有 {len(active_sessions) - 40} 个会话')
-        return '\n'.join(lines)
+        return self._plain_command_text('\n'.join(lines))
 
     def _cmd_story_mode_reset(self, msg: IncomingMessage, arg: str) -> str:
         target = str(arg or '').strip()

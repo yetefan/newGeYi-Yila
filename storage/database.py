@@ -860,12 +860,21 @@ class SQLiteStore:
         )
         return int(cur.lastrowid or 0)
 
-    def buffer_fetch(self, session_key: str, after_id: int = 0, limit: int = 200) -> list[dict]:
+    def buffer_fetch(self, session_key: str, after_id: int = 0, limit: int = 200, *,
+                     newest: bool = False, before_id: int = 0) -> list[dict]:
+        # 提炼从游标向后读；追问从本轮消息向前读，两者都按时间正序返回。
+        boundary = ' AND id<?' if before_id else ''
+        direction = 'DESC' if newest else 'ASC'
+        params = [session_key, int(after_id)]
+        if before_id:
+            params.append(int(before_id))
         rows = self._conn().execute(
             'SELECT id, role, sender_id, sender_name, content, created_at, metadata FROM memory_buffer '
-            'WHERE session_key=? AND id>? ORDER BY id LIMIT ?',
-            (session_key, int(after_id), int(limit)),
+            f'WHERE session_key=? AND id>?{boundary} ORDER BY id {direction} LIMIT ?',
+            (*params, int(limit)),
         ).fetchall()
+        if newest:
+            rows.reverse()
         out = []
         for r in rows:
             try:

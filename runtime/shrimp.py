@@ -13,7 +13,7 @@ from .. import config
 from ..context.forwards import FAILED, line, reply_id, with_images
 from ..context.prompt_builder import sanitize_user_text
 from ..models import ModelRequest
-from ..presentation.renderer import SEND_IMAGE, escape_message_text
+from ..presentation.renderer import escape_message_text, image_message
 from ..storage.shrimp import BJ, PERIODS, PERSONAL, Ledger, keys, start, forward_keys
 from .shrimp_scene import SceneRecorder
 
@@ -190,7 +190,7 @@ class Shrimp:
                     since, ranks, best, notices = result
                     self.picture(
                         lambda text, event=event, group=group, room=room: (
-                            event.send('group', group, text) if self.db.enabled(room) else None
+                            event.send('group', group, str(text)) if self.db.enabled(room) else None
                         ),
                         '周榜结算 · ' + date(since)[:10],
                         ranks,
@@ -204,7 +204,7 @@ class Shrimp:
 
             path = self.folder / ('report-shrimp-' + uuid4().hex + '.png')
             render(path, title, ranks, best, notices, MENU if title == '虾头榜菜单' else None, period_text)
-            result = send(SEND_IMAGE % escape_message_text(path.absolute().as_uri(), parameter=True))
+            result = send(image_message(path.absolute().as_uri()))
             if result is False or getattr(result, 'accepted', True) is False:
                 raise ValueError('adapter rejected image')
         except Exception:
@@ -346,9 +346,7 @@ class Shrimp:
             history_card(data).save(path, 'PNG')
             if not self.db.enabled(room) or not self.r._message_space_current(msg):
                 return ''
-            out = SEND_IMAGE % escape_message_text(path.absolute().as_uri(), parameter=True)
-            if data['pages'] > 1:
-                out += '\n' + escape_message_text(caption)
+            out = image_message(path.absolute().as_uri(), caption if data['pages'] > 1 else '')
             result = self.r.reply(msg, out)
             if result is False or getattr(result, 'accepted', True) is False:
                 raise ValueError('adapter rejected image')
@@ -482,7 +480,7 @@ class Shrimp:
                 if not self.db.enabled(room) or not self.r._message_space_current(msg):
                     return ''
                 delivery = self.r.reply(
-                    msg, SEND_IMAGE % escape_message_text(path.absolute().as_uri(), parameter=True)
+                    msg, image_message(path.absolute().as_uri())
                 )
                 if delivery is False or getattr(delivery, 'accepted', True) is False:
                     raise ValueError('image rejected')
@@ -590,7 +588,7 @@ class Shrimp:
             if not self.db.enabled(msg.session.as_text()) or not self.r._message_space_current(msg):
                 return ''
             result = self.r.reply(
-                msg, SEND_IMAGE % escape_message_text(path.absolute().as_uri(), parameter=True)
+                msg, image_message(path.absolute().as_uri())
             )
             if result is False or getattr(result, 'accepted', True) is False:
                 raise ValueError('adapter rejected image')

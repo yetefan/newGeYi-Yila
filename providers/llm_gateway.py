@@ -31,6 +31,7 @@ import uuid
 import requests
 
 from ..models import ModelRequest, ModelResult
+from .model_slots import ModelSlots
 from ..storage.database import SQLiteStore
 
 logger = logging.getLogger('newGeYi.gateway')
@@ -394,7 +395,7 @@ class LLMGateway:
         self.store = store
         self.config = config
         self._settings_namespace = str(settings_namespace or '').strip('.')
-        self._semaphore = threading.Semaphore(int(config.get('global_concurrency', 4)))
+        self._semaphore = ModelSlots(int(config.get('global_concurrency', 4)))
         self._local = threading.local()
         self._lock = threading.RLock()
         self._pairs: list[tuple[Provider, ProviderState]] = []
@@ -461,6 +462,8 @@ class LLMGateway:
                 self._hold_name, self._pending_hold_at, snapshot)
 
     def _operation_valid_locked(self, token: tuple) -> bool:
+        if threading.current_thread() is self._probe_thread and self._probe_stop.is_set():
+            return False
         return token == self._operation_token_locked()
 
     def _health_exempt(self, kind: str, error_code: str) -> bool:
@@ -1234,7 +1237,9 @@ class LLMGateway:
             remaining = deadline - time.monotonic() if deadline else None
             if remaining is not None and remaining <= 0:
                 return finish(budget_result())
-            if cancel_event is None:
+            if isinstance(semaphore, ModelSlots):
+                acquired = semaphore.acquire(timeout=remaining, kind=kind, cancel_event=cancel_event)
+            elif cancel_event is None:
                 acquired = (semaphore.acquire(timeout=max(0.0, remaining))
                             if remaining is not None else semaphore.acquire())
             else:
@@ -1767,7 +1772,7 @@ class LLMGateway:
         self._probe_stop.set()
         thread = self._probe_thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=2)
+            thread.join(timeout=0.1)
 
     def _probe_loop(self) -> None:
         interval = max(30, int(self._failover_cfg.get('probe_interval_seconds', 900) or 900))
@@ -1960,6 +1965,8 @@ class LLMGateway:
         except (TypeError, ValueError):
             retries = 1
         for attempt in range(retries + 1):
+            if threading.current_thread() is self._probe_thread and self._probe_stop.is_set():
+                return False
             resp = None
             try:
                 resp = self._get_session().post(
@@ -2127,7 +2134,7 @@ class RoutingLLMGateway:
         # A fixed share of a shared provider's budget, across both lanes.
         if config.get('instance_model_slots'):
             slots = max(1, int(config['instance_model_slots']))
-            self.foreground._semaphore = self.background._semaphore = threading.Semaphore(slots)
+            self.foreground._semaphore = self.background._semaphore = ModelSlots(slots)
 
     @staticmethod
     def _lane_configs(config: dict) -> tuple[dict, dict]:

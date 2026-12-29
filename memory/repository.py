@@ -19,6 +19,7 @@ import time
 
 from ..models import IncomingMessage
 from .episodes import EpisodeMemory
+from .retrieval import previous_question, topic_scores
 from .spaces import current_space
 from ..storage.database import SQLiteStore, is_private_session_key, split_keywords
 
@@ -408,11 +409,28 @@ class MemoryRepository:
         else:
             return 0.45 * importance + 0.35 * recency + 0.20 * hits
 
-    def _top(self, rows: list[dict], limit: int, now: float, query_text: str | None = None) -> list[dict]:
+    def _top(self, rows: list[dict], limit: int, now: float, query_text: str | None = None,
+             previous: str = '', weight: float = 0.0) -> list[dict]:
         if not rows or limit <= 0:
             return []
-        ranked = sorted(rows, key=lambda row: self.score(row, now, query_text), reverse=True)
         cfg = self.config
+        relevance = float(cfg.get('memory_relevance_weight', 0.25))
+        if query_text and relevance > 0 and cfg.get('memory_relevance_enabled', True):
+            topics = topic_scores(rows, query_text, previous, weight)
+            has_matches = any(topics)
+            scores = []
+            for row, topic in zip(rows, topics):
+                text = row.get('fact') or row.get('content') or ''
+                keywords = row.get('keywords') or ''
+                match = relevance_score(query_text, text, keywords)
+                if previous:
+                    match = max(match, weight * relevance_score(previous, text, keywords))
+                # 保留原先的重要度、时间和命中次数权重，只拆分相关度的预算。
+                scores.append(max(0, 1 - relevance) * self.score(row, now)
+                              + relevance * ((match + topic) / 2 if has_matches else match))
+            ranked = [rows[i] for i in sorted(range(len(rows)), key=scores.__getitem__, reverse=True)]
+        else:
+            ranked = sorted(rows, key=lambda row: self.score(row, now), reverse=True)
         # 若未开启多样性去重，直接切片
         if not cfg.get('memory_diversity_enabled', True):
             return ranked[:max(0, int(limit))]
@@ -445,6 +463,16 @@ class MemoryRepository:
         now = time.time()
         query_text = msg.text or ''
         is_group = bool(getattr(msg, 'is_group', True))
+        space = getattr(msg, 'memory_space_id', '') or current_space(self.store, session)
+        if space != 'chat':
+            # 先挡住现实资料，避免剧情召回也刷新日常事实的热度。
+            return {'facts': [], 'self': [], 'summaries': [], 'impression': None, 'cross_impression': None}
+        previous, weight = '', 0.0
+        if cfg.get('memory_relevance_enabled', True) and float(cfg.get('memory_relevance_weight', 0.25)) > 0:
+            try:
+                previous, weight = previous_question(self.store, msg, now)
+            except (AttributeError, TypeError, ValueError, OSError):
+                pass  # 旧接口或不完整历史仅按本轮文字检索
         # 私聊：会话自己的选择优先；没设过才看全局默认（群聊侧不提供会话级开关）
         override = None if is_group else self.share_override(session)
         cross_enabled = cross_scope_enabled(cfg, is_group, relation, override=override)
@@ -462,6 +490,9 @@ class MemoryRepository:
         try:
             words = sorted((w for w in extract_keywords(query_text) if len(w) >= 2),
                            key=len, reverse=True)[:6]
+            if previous:
+                prior_words = sorted(extract_keywords(previous) - set(words), key=lambda w: (-len(w), w))
+                words = words[:3] + [w for w in prior_words if len(w) >= 2][:3]
             prefetch_global = include_global and (cross_enabled or not is_private_session_key(session))
             extra = self.store.facts_matching(
                 session, msg.sender_id, words, limit=40, include_global=prefetch_global)
@@ -476,13 +507,13 @@ class MemoryRepository:
         limit_facts = int(cfg.get('memory_inject_facts', DEFAULT_FACTS) or 0) or DEFAULT_FACTS
         if relation is not None and relation.get('max_facts') is not None:
             limit_facts = max(0, min(limit_facts, int(relation['max_facts'])))
-        facts = self._top(list(dedup_facts.values()), limit_facts, now, query_text=query_text)
+        facts = self._top(list(dedup_facts.values()), limit_facts, now, query_text, previous, weight)
 
         # L3 角色自身记忆
         limit_self = int(cfg.get('memory_inject_self', DEFAULT_SELF) or 0) or DEFAULT_SELF
         self_memories = self._top(
             self.store.list_self_memories(session, limit=100),
-            limit_self, now, query_text=query_text,
+            limit_self, now, query_text, previous, weight,
         )
 
         # L1 群摘要
@@ -544,7 +575,7 @@ class MemoryRepository:
             )
         # 旧 L1/L3 无篇章、参与者和证据：只在普通聊天作旧资料参考，不能给新剧情定案。
         if space_id != 'chat':
-            data = dict(data, self=[], summaries=[])
+            data = dict(data, facts=[], self=[], summaries=[], impression=None, cross_impression=None)
         else:
             data = dict(data)
             data['self'] = [row for row in data.get('self', []) if row.get('kind') != 'promise']

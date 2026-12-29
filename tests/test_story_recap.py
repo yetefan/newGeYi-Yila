@@ -107,7 +107,7 @@ class ExitHookTest(_Base):
         for needle in ('三级冒险家', '一起在湖边看了日落'):
             self.assertIn(needle, recap['summary'])
         self.assertNotIn('下次带面包去镜湖', recap['summary'])                 # 约定状态会变，不冻结进小结
-        self.assertIn('下次带面包去镜湖', rc.recall_block(self.store, self.key, 'chat', '你好'))   # 召回时实时取
+        self.assertIn('下次带面包去镜湖', rc.recall_block(self.store, self.key, 'chat', '海边那段故事'))   # 召回时实时取
         self.assertEqual(recap['turns'], 6)
         self.assertIn((self.key, space), [pair for pair in
                       rc.StoryRecapKeeper({}, self.store, None).pending()])
@@ -167,7 +167,7 @@ class RecallTest(_Base):
         pause_story(self.store, self.key)
         return space
 
-    def block(self, space='chat', query='你好', key=None):
+    def block(self, space='chat', query='还记得海边吗', key=None):
         return rc.recall_block(self.store, key or self.key, space, query)
 
     def test_daily_chat_gets_a_labelled_block_but_story_and_group_do_not(self):
@@ -198,23 +198,22 @@ class RecallTest(_Base):
         self.assertIn(GOOD[:30], text)
         self.assertNotIn('小结较简略', text)
 
-    def test_latest_always_and_related_older_one_by_topic(self):
+    def test_only_the_most_relevant_story_is_recalled(self):
         old = self.story_with_talk('山里露营')
         pause_story(self.store, self.key)
         rc.StoryRecapKeeper({}, self.store, FakeGateway(['对方扮演猎人，和歌伊在后山露营，看了流星雨，聊起各自的故乡和旅途。'])
                             ).process(self.key, old)
         self.story_with_talk('湖边约会')
         pause_story(self.store, self.key)
-        text = self.block(query='今天天气不错')
-        self.assertIn('湖边约会', text)
-        self.assertNotIn('山里露营', text)                                      # 无关话题只带最近一段
+        self.assertEqual(self.block(query='今天天气不错'), '')
+        self.assertIn('湖边约会', self.block(query='继续说湖边约会那次'))
         text = self.block(query='还记得我们在后山看的流星雨吗')
-        self.assertIn('湖边约会', text)
+        self.assertNotIn('湖边约会', text)
         self.assertIn('山里露营', text)
 
     def test_block_respects_budget(self):
         self.exited()
-        self.assertLessEqual(len(rc.recall_block(self.store, self.key, 'chat', 'x', max_chars=60)), 60)
+        self.assertLessEqual(len(rc.recall_block(self.store, self.key, 'chat', '海边', max_chars=60)), 60)
 
 
 class KeeperTest(_Base):
@@ -428,8 +427,8 @@ class PromptIntegrationTest(unittest.TestCase):
     def msg(self, space):
         import dataclasses
         base = IncomingMessage(
-            session=self.session, message_id='m', sender_id=self.uid, sender_name='玩家', text='今天过得怎么样',
-            raw_text='今天过得怎么样', is_group=False, mentioned_bot=False, event=None, proc=None,
+            session=self.session, message_id='m', sender_id=self.uid, sender_name='玩家', text='还记得镜湖日落吗',
+            raw_text='还记得镜湖日落吗', is_group=False, mentioned_bot=False, event=None, proc=None,
             arrival_seq=1, sender_is_bot=False)
         return dataclasses.replace(base, memory_space_id=space)
 

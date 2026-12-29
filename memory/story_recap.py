@@ -17,7 +17,7 @@
    （篇章名 + 设定卡 + 已记下的经历和约定），并登记「待生成」；
 2. 后台 `StoryRecapKeeper` 巡检待生成项，用便宜渠道（`kind='scene'`）把对话压成正式小结，覆盖保底版；
    失败退避重试，三次不成就放弃，保底版继续有效——所以**不会因为模型挂了就什么都没记**；
-3. 回到日常聊天时 `recall_block` 取最近一段（以及与当前话题相关的一段）注入；
+3. 回到日常聊天时 `recall_block` 只在提到相关故事时注入一份小结；
    未完成的约定从约定表**实时**取，不会把已经完成的约定说成还在等。
 
 只做私聊：群里的篇章是全群共用的，一个人的小结不该出现在别人面前。
@@ -244,38 +244,31 @@ def _bigrams(text: str) -> set:
 
 def recall_block(store, session_key: str, space_id: str, query: str,
                  max_chars: int = 700, now: float | None = None) -> str:
-    """日常聊天（chat 空间）里注入的「你们一起演过的故事」；其它情况返回空串。
-
-    取最近结束的一段；如果还有另一段与当前话题有 ≥2 个二字词重合，也带上（最多两段）。
-    """
+    """日常私聊提到篇名或有明确话题重合才带一篇，同分时取最近的。"""
     if space_id != 'chat' or not is_private(session_key) or max_chars <= 0:
         return ''
-    recaps = list_recaps(store, session_key)
-    if not recaps:
+    topic = _bigrams(query) - {'我们', '上次', '记得', '还记', '你们', '一起', '剧情', '故事'}
+    if not topic:
         return ''
-    picked = [recaps[-1]]
-    topic = _bigrams(query)
-    if topic and len(recaps) > 1:
-        best, best_score = None, 1
-        for row in recaps[:-1]:
-            score = len(topic & _bigrams(row.get('title', '') + row.get('summary', '')))
-            if score > best_score:
-                best, best_score = row, score
-        if best is not None:
-            picked.append(best)
-    lines = []
-    for row in picked:
-        day = time.strftime('%Y-%m-%d', time.localtime(int(row.get('ended_at') or 0))) if row.get('ended_at') else ''
-        text = '- 「%s」%s：%s' % (row.get('title') or '剧情', f'（{day} 退出）' if day else '',
-                                _squash(row.get('summary'), PER_RECAP_INJECT))
-        pending = open_commitments(store, session_key, row['space_id'])
-        if pending and '未完成的约定' not in text:
-            text += '；剧情里还没完成的约定：' + '；'.join(pending)
-        if row.get('status') == 'fallback':
-            text += '（小结较简略）'
-        lines.append(text)
+    best, row = (False, 1), None
+    for recap in list_recaps(store, session_key):
+        title = str(recap.get('title') or '').strip()
+        match = len(title) >= 2 and title in query
+        overlap = len(topic & (_bigrams(title) | _bigrams(recap['summary'])))
+        if (match or overlap >= 2) and (match, overlap) >= best:
+            best, row = (match, overlap), recap
+    if row is None:
+        return ''
+    day = time.strftime('%Y-%m-%d', time.localtime(int(row.get('ended_at') or 0))) if row.get('ended_at') else ''
+    text = '- 「%s」%s：%s' % (row.get('title') or '剧情', f'（{day} 退出）' if day else '',
+                            _squash(row.get('summary'), PER_RECAP_INJECT))
+    pending = open_commitments(store, session_key, row['space_id'])
+    if pending and '未完成的约定' not in text:
+        text += '；剧情里还没完成的约定：' + '；'.join(pending)
+    if row.get('status') == 'fallback':
+        text += '（小结较简略）'
     block = ('【你们一起演过的故事（剧情里发生的事，不是现实；这是你们的共同回忆，可以自然聊起，'
-             '但别把它当成对方现实生活里的事实，也别说得比记录更详细）】\n' + '\n'.join(lines))
+             '但别把它当成对方现实生活里的事实，也别说得比记录更详细）】\n' + text)
     return block[:max_chars]
 
 
@@ -321,9 +314,9 @@ class StoryRecapKeeper:
 
     def stop(self) -> None:
         self._stop.set()
-        thread, self._thread = self._thread, None
-        if thread is not None:
-            thread.join(timeout=2.0)
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.1)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -438,12 +431,15 @@ class StoryRecapKeeper:
         old = recap.get('summary') if recap.get('status') == 'ready' else ''
         user_text = (('【已有小结】\n' + old + '\n\n') if old else '') + '【新增对话】\n' + transcript
         summary = self._ask(session_key, user_text)
+        if self._stop.is_set():
+            return False
         if not summary:
             self._fail(session_key, space_id, now)
             return False
         with self.store.transaction():
             fresh = get_recap(self.store, session_key, space_id)
-            if (self.store.forget_epoch() != epoch or fresh is None
+            if (self._stop.is_set() or self.store.forget_epoch() != epoch or fresh != recap
+                    or current_space(self.store, session_key) == space_id
                     or not self.store.get_setting(_key(PENDING_PREFIX, session_key, space_id))):
                 return False                                       # 期间被遗忘/删除：丢弃迟到的结果
             fresh.update(summary=summary, status='ready', covered_seq=rows[-1]['seq'],
@@ -458,7 +454,7 @@ class StoryRecapKeeper:
         from ..models import ModelRequest
         req = ModelRequest(
             messages=[{'role': 'system', 'content': RECAP_PROMPT}, {'role': 'user', 'content': user_text}],
-            model='', temperature=0.3,
+            model='', temperature=0.3, cancel_event=self._stop,
             max_tokens=int(self.config.get('story_recap_max_tokens', 2400) or 2400))
         try:
             result = self.gateway.chat(req, kind='scene', session_key=session_key)

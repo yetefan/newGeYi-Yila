@@ -274,7 +274,7 @@ class NarratorService:
             self._say(msg, '旁白这次走神了，再发一次试试（这次不计次数）。')
 
     def _say(self, msg, text: str) -> None:
-        self.r.reply(msg, text)
+        self.r.reply(msg, escape_message_text(text))
 
     def _process(self, msg, store, session: str, space: str) -> None:
         mode = getattr(msg, 'narrator_mode', '') or 'narrate'
@@ -330,7 +330,7 @@ class NarratorService:
             ledger_mod.save_ledger(store, session, space, fresh)
             if not is_master:
                 ledger_mod.quota_add(store, uid)
-        self._say(msg, '【旁白】' + escape_message_text(result['narration']))
+        self._say(msg, '【旁白】' + result['narration'])
         try:
             self._pool.submit(self._summarize_safe, session, space)
         except RuntimeError:                    # 线程池已关闭（退出中）
@@ -351,7 +351,7 @@ class NarratorService:
                 return self._say(msg, '没有可以撤回的旁白。')
             ledger_mod.save_ledger(store, session, space, ledger)
         preview = ' '.join(str(removed.get('text') or '').split())[:24]
-        self._say(msg, f'↩️ 已撤回上一段旁白（「{escape_message_text(preview)}…」），故事摘要和旁白的计划也回到了它之前。\n'
+        self._say(msg, f'↩️ 已撤回上一段旁白（「{preview}…」），故事摘要和旁白的计划也回到了它之前。\n'
                        '提示：已经发出的那条消息 QQ 里还在，撤回的是旁白的记录；伊菈这期间说过的话不会被改写。')
 
     # ---------- 生成 ----------

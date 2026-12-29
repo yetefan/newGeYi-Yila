@@ -30,7 +30,11 @@ FIELDS: dict[str, tuple[str, str, int]] = {
     'relation': ('关系', '故事里你们的关系', 160),
     'promise': ('约定', '已有的约定/开场', 200),
 }
-FIELD_ORDER = ('role', 'scene', 'relation', 'promise')
+# 进度保存在原设定卡内，沿用存档、分支、提示注入与遗忘的完整生命周期。
+PROGRESS = {'物品': 'items', '去向': 'destination', '待办': 'tasks'}
+for label, field in PROGRESS.items():
+    FIELDS[field] = (label, '本篇' + label, 120)
+FIELD_ORDER = tuple(FIELDS)
 # 玩家指令 → 字段键（commands.py 用）
 FIELD_COMMANDS = {'设定角色': 'role', '设定场景': 'scene', '设定关系': 'relation', '设定约定': 'promise'}
 CLEAR_WORDS = ('清除', '清空', '删除', '无')
@@ -124,6 +128,27 @@ def set_field(store, session_key: str, space_id: str, field: str, text: str) -> 
     card['updated_at'] = int(time.time())
     store.set_setting(card_key(session_key, space_id), json.dumps(card, ensure_ascii=False))
     return cleaned
+
+
+def progress_command(store, session_key: str, argument: str) -> str:
+    """私聊沉浸篇章内的进度查询和单栏更新。"""
+    label, _, value = clean_text(argument).partition(' ')
+    with store.transaction():
+        space = current_space(store, session_key)
+        card = get_card(store, session_key, space)
+        if card is None:
+            return '请先发「伊菈沉浸模式开」或续接一段沉浸剧情。'
+        if not label:
+            fields = fields_of(card)
+            return '\n'.join(f'{name}：{fields.get(key, "（未记录）")}'
+                             for name, key in PROGRESS.items())
+        if label not in PROGRESS or not value:
+            return '用法：伊菈剧情进度 物品/去向/待办 内容。每栏最多120字，用「清除」清空这一栏。'
+        try:
+            updated = set_field(store, session_key, space, PROGRESS[label], value)
+        except CardError as exc:
+            return str(exc)
+        return f'已更新本篇{label}：{updated}' if updated else f'已清除本篇{label}。'
 
 
 # ==================== prompt ====================
