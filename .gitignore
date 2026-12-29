@@ -66,3 +66,26 @@ backup/
 backups/
 /tools/portal/伊菈主页/art/
 /tools/portal/伊菈总站交付/伊菈总站-双击打开.html
+
+# 本地角色资料、创作文案和验收副本。只分发通用的榜单判定规则。
+/data/*
+!/data/shrimp.txt
+/press/discovery-words.json
+role_prompt*.txt
+worldbook*.json
+*.webui.txt
+/private/
+/portraits/
+/resources/
+/tests/fixtures/approved-prose*.json
+/docs/YILA_APPROVED_PROFILE*.md
+/docs/STRICT_PREFIX_REFERENCES*.md
+/docs/WEBUI-desktop*.png
+*.bundle
+*.p12
+*.p8
+*.jks
+*.dpapi
+credentials.json
+secrets.json
+config.*.local.json

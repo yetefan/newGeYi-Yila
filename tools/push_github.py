@@ -15,7 +15,7 @@
   - 只推显式白名单范围内的文件；`.gitignore` 里那些（config.json / *.sqlite3 /
     *.bak / *.log / __pycache__）一律跳过，二次校验文件名黑名单；
   - 推之前对每个文本文件跑一遍去敏检查（真实 QQ / sk- key / 本机路径），命中就中止；
-  - 表情包图片默认不推（体积大、不是代码更新），需要时加 `--with-emote`。
+  - 仅处理与当前 Git 提交相同的源码。角色资料和表情始终保留在本地。
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -105,6 +106,12 @@ def api(token: str, path: str, method: str = 'GET', payload: dict | None = None)
 
 def collect(with_emote: bool) -> list[tuple[str, str]]:
     """返回 [(仓库内相对路径, 本地绝对路径)]，已按白名单与黑名单过滤。"""
+    # 此脚本直接调用 API。即使指定旧的表情参数，也不能收集 Git 之外的本地角色资料。
+    tracked = set(subprocess.check_output(
+        ['git', '-C', ROOT, 'ls-files', '-z', '--cached']).decode('utf-8').split('\0'))
+    # 仓库内部分文件另有本机私有版本，仅发送与已审核提交相同的文件。
+    tracked.difference_update(subprocess.check_output(
+        ['git', '-C', ROOT, 'diff', '--name-only', '-z', 'HEAD', '--']).decode('utf-8').split('\0'))
     picked: list[tuple[str, str]] = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -121,7 +128,7 @@ def collect(with_emote: bool) -> list[tuple[str, str]]:
             rel = f'{rel_dir}/{name}' if rel_dir else name
             if not rel_dir and name not in ALLOW_ROOT_FILES:
                 continue
-            if rel.startswith('data/emote/') and not with_emote:
+            if rel not in tracked or (rel.startswith('data/') and rel != 'data/shrimp.txt'):
                 continue
             picked.append((rel, os.path.join(dirpath, name)))
     return picked
@@ -152,7 +159,7 @@ def check_sensitive(items: list[tuple[str, str]]) -> list[str]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--with-emote', action='store_true', help='连表情包图片一起推（约 2.2MB）')
+    parser.add_argument('--with-emote', action='store_true', help='兼容旧参数，不上传本地角色表情')
     parser.add_argument('--message', default='')
     args = parser.parse_args(argv)
 
